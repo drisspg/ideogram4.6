@@ -361,7 +361,7 @@ See [docs/prompting.md](docs/prompting.md) for a full guide.
   It allows non-commercial use, and commercial use if your total annual revenue
   (including affiliates) is under US$1M. Offering the model to others as an API
   or hosting service is not covered and needs a separate agreement with
-  Ideogram. The license also covers what you may do with generated images, so
+  Ideogram. For commercial use beyond these terms or API deals, contact [sales@ideogram.ai](mailto:sales@ideogram.ai). The license also covers what you may do with generated images, so
   read it before you build on the model.
 
 ## Citation
