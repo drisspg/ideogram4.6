@@ -9,6 +9,7 @@ import io
 import json
 import logging
 import secrets
+import socket
 import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -100,17 +101,22 @@ class EditStream(StreamingResponse):
       self.stopped.set()
 
 
-def validate_host(host: str) -> None:
+def resolve_bind_address(host: str) -> str:
   if ":" in host:
     raise ValueError("IPv6 binds are not supported; use IPv4 or a hostname.")
-  if host == "0.0.0.0" or "*" in host or not host:
+  try:
+    address = socket.gethostbyname(host)
+  except OSError as exc:
+    raise ValueError("Use a resolvable IPv4 address or hostname.") from exc
+  if address == "0.0.0.0" or "*" in host or not host:
     raise ValueError(
       "Use a specific trusted LAN address or the default loopback address."
     )
+  return address
 
 
 def create_app(pipe: Ideogram4_6Pipeline, host: str = "127.0.0.1") -> Starlette:
-  validate_host(host)
+  resolve_bind_address(host)
   busy = threading.Lock()
 
   def error(detail: str, code: int) -> JSONResponse:
@@ -303,7 +309,7 @@ def main() -> None:
   )
   args = parser.parse_args()
   try:
-    validate_host(args.host)
+    address = resolve_bind_address(args.host)
   except ValueError as exc:
     parser.error(str(exc))
   pipe = Ideogram4_6Pipeline.from_pretrained(
@@ -319,7 +325,7 @@ def main() -> None:
     materialize_nf4_blocks(pipe.conditional_transformer)
   uvicorn.run(
     create_app(pipe, args.host),
-    host=args.host,
+    host=address,
     port=args.port,
     proxy_headers=False,
     access_log=False,

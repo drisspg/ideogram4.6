@@ -38,6 +38,12 @@ def upload(size=(513, 321)):
   return {"image": ("source.png", encoded.getvalue(), "image/png")}
 
 
+@pytest.mark.parametrize("name", ["0", "0.0", "0.0.0.0"])
+def test_unspecified_bind_is_rejected(name):
+  with pytest.raises(ValueError, match="specific trusted LAN"):
+    create_app(EditModel(), name)
+
+
 def test_ipv6_bind_is_rejected():
   with pytest.raises(ValueError, match="IPv6"):
     create_app(EditModel(), host="::1")

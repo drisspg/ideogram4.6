@@ -442,7 +442,7 @@ class Ideogram4_6Pipeline:
     dtype: torch.dtype,
   ) -> None:
     self.conditional_transformer = conditional_transformer
-    if config.optimize_denoiser and not config.compile_model:
+    if config.optimize_denoiser and device.type == "cuda" and not config.compile_model:
       conditional_transformer.compile_pointwise()
     self.text_encoder = text_encoder
     self.text_tokenizer = text_tokenizer

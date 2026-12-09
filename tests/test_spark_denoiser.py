@@ -1,9 +1,12 @@
 """Request-local denoiser conditioning must not leak into the next edit."""
 
+from dataclasses import replace
+
 import torch
 from PIL import Image
 from transformers import AutoTokenizer
 
+from ideogram4.pipeline_ideogram4_6 import Ideogram4_6Pipeline
 from test_pipeline_ideogram4_6 import _tiny_pipeline
 
 
@@ -15,7 +18,7 @@ def test_prepared_conditioning_matches_eager_across_requests(monkeypatch):
   monkeypatch.setattr(AutoTokenizer, "from_pretrained", lambda *a, **kw: tokenizer)
   pipe = _tiny_pipeline()
 
-  def edit(prompts, references):
+  def edit(pipe, prompts, references):
     previews = []
     outputs = pipe(
       prompts,
@@ -34,12 +37,19 @@ def test_prepared_conditioning_matches_eager_across_requests(monkeypatch):
     (["blue", "red"], [[Image.new("RGB", (128, 64), "blue")], []]),
     (["red"], [[Image.new("RGB", (64, 64), "red")]]),
   ]
-  expected = [edit(*case) for case in cases]
-  # Enable only the request cache: the CPU test does not need a local CUDA compiler.
-  pipe.config.optimize_denoiser = True
+  expected = [edit(pipe, *case) for case in cases]
+  optimized = Ideogram4_6Pipeline(
+    pipe.conditional_transformer,
+    pipe.text_encoder,
+    pipe.text_tokenizer,
+    pipe.autoencoder,
+    replace(pipe.config, optimize_denoiser=True),
+    pipe.device,
+    pipe.dtype,
+  )
   projections = []
   with pipe.conditional_transformer.llm_cond_proj.register_forward_hook(
     lambda *_: projections.append(1)
   ):
-    assert [edit(*case) for case in cases] == expected
+    assert [edit(optimized, *case) for case in cases] == expected
   assert len(projections) == len(cases)
