@@ -75,10 +75,10 @@ sequence of edits to the same image.
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/benchmark/rapidata_multistep_edit_darkmode.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/benchmark/rapidata_multistep_edit.svg">
-  <img src="assets/benchmark/rapidata_multistep_edit.svg" alt="Rapidata Multi-step Image Edit leaderboard, 17 Nov 2026: Ideogram 4.6 1,892 ±32; Ideogram 4.5 1,866 ±30; Seedream 5.5 1,805 ±29; FLUX 3 Image 1,697 ±27; Muse Image 1,406 ±22; MAI-Image-2.6 1,299 ±22; Qwen-Image-2.1-Pro (Thinking) 1,291 ±21" width="100%">
+  <img src="assets/benchmark/rapidata_multistep_edit.svg" alt="Rapidata Multi-step Image Edit leaderboard, 9 Dec 2026: Ideogram 4.6 1,818 ±29; Ideogram 4.5 1,799 ±27; Seedream 5.5 1,729 ±26; FLUX 3 Image 1,648 ±25; Nano Banana 3 (High Thinking) 1,517 ±49; FLUX 3.1 Image 1,439 ±27; Muse Image 1,367 ±20" width="100%">
 </picture></p>
 
-The chart is the top of the overall leaderboard as of 17 November 2026. Ideogram 4.6 was
+The chart is the top of the overall leaderboard as of 9 December 2026. Ideogram 4.6 was
 evaluated in its Precise Edit mode at High Quality, and Ideogram 4.5 at High Quality with
 High Precision. See the [Ideogram 4.6 page](https://ideogram.ai/models/4.6) for more results.
 
