@@ -32,7 +32,10 @@ private editor does not use an external prompt enhancer or Hive screening.
 On the 128 GB Spark, `--materialize-nf4-blocks` keeps the denoiser's attention
 and MLP weights in BF16 instead of unpacking them from NF4 at every step. This
 uses about 12 GiB more memory; the text encoder and other NF4 layers stay
-packed. Leave the option off on smaller devices.
+packed. Leave the option off on smaller devices. Add `--unmasked-single-sample`
+to avoid constructing an all-true attention mask for a single edit. On GB10
+this allows PyTorch to select flash attention. It can change pixel values
+slightly; omit it when comparing to the explicit-mask reference.
 
 To launch manually from the checkout (one-time key setup; keep the key private):
 

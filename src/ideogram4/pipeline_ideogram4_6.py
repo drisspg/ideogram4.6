@@ -312,6 +312,7 @@ class Ideogram4_6PipelineConfig:
   torchao_quantization: str | None = None
   compile_model: bool = False
   compile_mode: str = "default"
+  unmasked_single_sample: bool = False
 
 
 def _check_image_size(
@@ -947,6 +948,13 @@ class Ideogram4_6Pipeline:
       device=self.device,
     )
 
+    # A singleton batch has no conditioning padding and shares one segment ID.
+    segment_ids = (
+      None
+      if batch_size == 1 and self.config.unmasked_single_sample
+      else inputs["segment_ids"]
+    )
+
     for i in range(num_steps - 1, -1, -1):
       t = schedule_values[i + 1].expand(batch_size)
 
@@ -957,7 +965,7 @@ class Ideogram4_6Pipeline:
         ref_latents=inputs["ref_latents"],
         t=t,
         position_ids=inputs["position_ids"],
-        segment_ids=inputs["segment_ids"],
+        segment_ids=segment_ids,
         indicator=inputs["indicator"],
       )
       v = out[:, cond_len:]

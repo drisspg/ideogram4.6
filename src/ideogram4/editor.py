@@ -283,6 +283,11 @@ def main() -> None:
     action="store_true",
     help="Use about 12 GiB extra memory to avoid repeatedly dequantizing attention and MLP weights.",
   )
+  parser.add_argument(
+    "--unmasked-single-sample",
+    action="store_true",
+    help="Use unmasked SDPA for the editor's single unpadded sequence.",
+  )
   args = parser.parse_args()
   key = args.key_file.read_text().strip()
   if len(key) < 24:
@@ -290,7 +295,9 @@ def main() -> None:
       "--key-file must contain a random access key of at least 24 characters"
     )
   pipe = Ideogram4_6Pipeline.from_pretrained(
-    config=Ideogram4_6PipelineConfig(weights_repo=args.weights),
+    config=Ideogram4_6PipelineConfig(
+      weights_repo=args.weights, unmasked_single_sample=args.unmasked_single_sample
+    ),
     device="cuda",
     dtype=torch.bfloat16,
   )

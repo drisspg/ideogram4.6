@@ -133,7 +133,7 @@ class Ideogram4_6Attention(nn.Module):
   def forward(
     self,
     x: torch.Tensor,
-    segment_ids: torch.Tensor,
+    segment_ids: torch.Tensor | None,
     cos: torch.Tensor,
     sin: torch.Tensor,
   ) -> torch.Tensor:
@@ -154,7 +154,9 @@ class Ideogram4_6Attention(nn.Module):
     q, k = _apply_rotary_pos_emb(q, k, cos, sin)
 
     # Block-diagonal mask from segment ids: (B, 1, L, L), True = attend.
-    attn_mask = (segment_ids.unsqueeze(2) == segment_ids.unsqueeze(1)).unsqueeze(1)
+    attn_mask = None
+    if segment_ids is not None:
+      attn_mask = (segment_ids.unsqueeze(2) == segment_ids.unsqueeze(1)).unsqueeze(1)
 
     out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
     out = out.transpose(1, 2).reshape(batch_size, seq_len, self.hidden_size)
@@ -195,7 +197,7 @@ class Ideogram4_6TransformerBlock(nn.Module):
   def forward(
     self,
     x: torch.Tensor,
-    segment_ids: torch.Tensor,
+    segment_ids: torch.Tensor | None,
     cos: torch.Tensor,
     sin: torch.Tensor,
     adaln_input: torch.Tensor,
@@ -326,7 +328,7 @@ class Ideogram4_6Transformer(nn.Module):
     ref_latents: torch.Tensor,
     t: torch.Tensor,
     position_ids: torch.Tensor,
-    segment_ids: torch.Tensor,
+    segment_ids: torch.Tensor | None,
     indicator: torch.Tensor,
   ) -> torch.Tensor:
     """Velocity prediction.
@@ -339,7 +341,8 @@ class Ideogram4_6Transformer(nn.Module):
         conditioning.
       t: (B,) or (B, L) flow-matching time in [0, 1].
       position_ids: (B, L, 3) (t, h, w) positions for MRoPE.
-      segment_ids: (B, L) sample id within a packed batch.
+      segment_ids: (B, L) sample id within a packed batch, or None when every
+        row is an unpadded single sample.
       indicator: (B, L) per-token role: LLM_TOKEN_INDICATOR, OUTPUT_IMAGE_INDICATOR or
         INPUT_IMAGE_LATENT_INDICATOR.
 
