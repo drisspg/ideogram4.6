@@ -25,6 +25,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Route
 from starlette.types import Message, Receive, Scope, Send
 
+from ideogram4.low_precision import materialize_nf4_blocks
 from ideogram4.pipeline_ideogram4_6 import (
   Ideogram4_6Pipeline,
   Ideogram4_6PipelineConfig,
@@ -277,6 +278,11 @@ def main() -> None:
   parser.add_argument("--port", type=int, default=7860)
   parser.add_argument("--key-file", type=Path, required=True)
   parser.add_argument("--weights", default="ideogram-ai/Ideogram-4.6-dev-nf4")
+  parser.add_argument(
+    "--materialize-nf4-blocks",
+    action="store_true",
+    help="Use about 12 GiB extra memory to avoid repeatedly dequantizing attention and MLP weights.",
+  )
   args = parser.parse_args()
   key = args.key_file.read_text().strip()
   if len(key) < 24:
@@ -288,6 +294,8 @@ def main() -> None:
     device="cuda",
     dtype=torch.bfloat16,
   )
+  if args.materialize_nf4_blocks:
+    materialize_nf4_blocks(pipe.conditional_transformer)
   uvicorn.run(
     create_app(pipe, key),
     host=args.host,

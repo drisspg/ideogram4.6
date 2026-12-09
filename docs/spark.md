@@ -29,6 +29,11 @@ an aspect ratio up to 6:1; the model also checks its 32-pixel edit grid.
 Prompts and images stay on the Spark. Unlike the CLI's hosted options, this
 private editor does not use an external prompt enhancer or Hive screening.
 
+On the 128 GB Spark, `--materialize-nf4-blocks` keeps the denoiser's attention
+and MLP weights in BF16 instead of unpacking them from NF4 at every step. This
+uses about 12 GiB more memory; the text encoder and other NF4 layers stay
+packed. Leave the option off on smaller devices.
+
 To launch manually from the checkout (one-time key setup; keep the key private):
 
 ```bash

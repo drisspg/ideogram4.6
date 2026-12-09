@@ -14,6 +14,10 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from ideogram4.modeling_ideogram4_6 import (
+  Ideogram4_6Transformer,
+  Ideogram4_6TransformerBlock,
+)
 from ideogram4.quantized_loading import Fp8Linear
 
 TORCHAO_MODES = (
@@ -184,6 +188,33 @@ class AdaptiveOutputPaddedLinear(nn.Module):
     if x.shape[-2] <= self.token_threshold:
       return self.padded(x)[..., : self.linear.out_features]
     return self.linear(x)
+
+
+@torch.no_grad()
+def materialize_nf4_blocks(model: Ideogram4_6Transformer) -> None:
+  """Keep BF16 attention and MLP weights resident instead of unpacking them every step."""
+  converted = 0
+  for block in model.layers:
+    assert isinstance(block, Ideogram4_6TransformerBlock)
+    for projections in (block.attention, block.feed_forward):
+      for name, layer in projections.named_children():
+        if not isinstance(layer, bnb.nn.Linear4bit):
+          continue
+        # Match bitsandbytes' multi-token matmul: dequantize using checkpoint
+        # scales/dtype, then cast. Casting the scales themselves changes results.
+        w = bnb.functional.dequantize_4bit(layer.weight.t(), layer.weight.quant_state)
+        dense = nn.Linear(
+          layer.in_features,
+          layer.out_features,
+          bias=layer.bias is not None,
+          device="meta",
+        )
+        dense.weight = nn.Parameter(w.to(torch.bfloat16).t(), requires_grad=False)
+        dense.bias = layer.bias
+        setattr(projections, name, dense)
+        converted += 1
+  if not converted:
+    raise ValueError("No NF4 attention or MLP weights found in the denoiser")
 
 
 @torch.no_grad()

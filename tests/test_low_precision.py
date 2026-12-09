@@ -11,6 +11,7 @@ from ideogram4.constants import (
 from ideogram4.low_precision import (
   AdaptiveOutputPaddedLinear,
   configure_transformer_precision,
+  materialize_nf4_blocks,
 )
 from ideogram4.modeling_ideogram4_6 import Ideogram4_6Config, Ideogram4_6Transformer
 from ideogram4.quantized_loading import Fp8Linear
@@ -26,6 +27,35 @@ def test_bf16_materializes_weight_only_fp8_without_changing_predictions():
   configure_transformer_precision(model, "bf16", dtype=torch.bfloat16)
   assert isinstance(model[0], nn.Linear)
   torch.testing.assert_close(model(x), expected, rtol=0, atol=0)
+
+
+@torch.inference_mode()
+def test_materialized_nf4_block_matches_packed_projection():
+  if not torch.cuda.is_available() or torch.version.cuda is None:
+    pytest.skip("NF4 CUDA projection")
+  config = Ideogram4_6Config(
+    emb_dim=128,
+    num_heads=2,
+    num_layers=1,
+    intermediate_size=256,
+    adanln_dim=32,
+    llm_features_dim=64,
+  )
+  model = Ideogram4_6Transformer(config)
+  model.layers[0].feed_forward.w1 = bnb.nn.Linear4bit(
+    128,
+    256,
+    bias=False,
+    quant_type="nf4",
+    compute_dtype=torch.bfloat16,
+  ).cuda()
+  x = torch.randn(1, 22, 128, device="cuda", dtype=torch.bfloat16)
+  expected = model.layers[0].feed_forward.w1(x)
+  materialize_nf4_blocks(model)
+  assert type(model.layers[0].feed_forward.w1) is nn.Linear
+  torch.testing.assert_close(
+    model.layers[0].feed_forward.w1(x), expected, atol=0, rtol=0
+  )
 
 
 def test_rejects_nf4_instead_of_quantizing_its_packed_bytes():
