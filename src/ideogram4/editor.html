@@ -77,13 +77,13 @@ async function health(waiting=false) {
 }
 function message(text, error=false) { $('message').textContent = text; $('message').className = error ? 'error' : ''; }
 const viewer = $('inspect'), panes = [...viewer.querySelectorAll('.viewport')];
-let zoom = 1, dx = 0, dy = 0, drag = null;
+let zoom = 1, fitting = true, dx = 0, dy = 0, drag = null;
 function renderView() {
   if (!viewer.open) return;
   const {width:w, height:h} = panes[0].getBoundingClientRect();
   const iw = $('source').naturalWidth, ih = $('source').naturalHeight;
   const fit = Math.min(1, w / iw, h / ih);
-  zoom = Math.max(fit, Math.min(4, zoom));
+  zoom = fitting ? fit : Math.max(fit, Math.min(4, zoom));
   const clampPan = (offset, overflow) => Math.sign(offset) * Math.min(Math.abs(offset), Math.max(0, overflow / 2));
   dx = clampPan(dx, iw * zoom - w); dy = clampPan(dy, ih * zoom - h);
   for (const img of [$('before'), $('after')]) {
@@ -93,10 +93,11 @@ function renderView() {
   $('scale').textContent = Math.round(zoom * 100) + '%';
 }
 function setZoom(next) {
+  fitting = false;
   const ratio = next / zoom;
   dx *= ratio; dy *= ratio; zoom = next; renderView();
 }
-$('fit').onclick = () => { dx = dy = zoom = 0; renderView(); };
+$('fit').onclick = () => { fitting = true; dx = dy = 0; renderView(); };
 $('actual').onclick = () => setZoom(1);
 $('larger').onclick = () => setZoom(Math.min(4, zoom * Math.SQRT2));
 $('smaller').onclick = () => setZoom(zoom / Math.SQRT2);
@@ -110,11 +111,11 @@ new ResizeObserver(renderView).observe(panes[0]);
 for (const pane of panes) {
   pane.onpointerdown = e => {
     if (e.button !== 0 || !e.isPrimary) return;
-    pane.setPointerCapture(e.pointerId); drag = [e.clientX, e.clientY, dx, dy];
+    pane.setPointerCapture(e.pointerId); drag = [e.clientX, e.clientY];
   };
   pane.onpointermove = e => {
     if (!drag || !pane.hasPointerCapture(e.pointerId)) return;
-    dx = drag[2] + e.clientX - drag[0]; dy = drag[3] + e.clientY - drag[1]; renderView();
+    dx += e.clientX - drag[0]; dy += e.clientY - drag[1]; drag = [e.clientX, e.clientY]; renderView();
   };
   pane.onlostpointercapture = () => { drag = null; };
 }
