@@ -35,6 +35,7 @@ from ideogram4.pipeline_ideogram4_6 import (
 )
 
 MAX_UPLOAD = 24 * 1024 * 1024
+MAX_REQUEST = MAX_UPLOAD + 64 * 1024  # Allow multipart headers, prompt, and seed.
 UPLOAD_TIMEOUT = 60.0
 MAX_PIXELS = 2048**2
 HEADERS = {
@@ -55,7 +56,7 @@ def read_image(upload: UploadFile) -> Image.Image:
       if getattr(image, "is_animated", False):
         raise ValueError("Please upload a still image, not an animation.")
       oriented = ImageOps.exif_transpose(image)
-      if oriented.has_transparency_data:
+      if "A" in oriented.getbands() or "transparency" in oriented.info:
         rgba = oriented.convert("RGBA")
         background = Image.new("RGB", rgba.size, "white")
         background.paste(rgba, mask=rgba.getchannel("A"))
@@ -99,7 +100,17 @@ class EditStream(StreamingResponse):
       self.stopped.set()
 
 
+def validate_host(host: str) -> None:
+  if ":" in host:
+    raise ValueError("IPv6 binds are not supported; use IPv4 or a hostname.")
+  if host == "0.0.0.0" or "*" in host or not host:
+    raise ValueError(
+      "Use a specific trusted LAN address or the default loopback address."
+    )
+
+
 def create_app(pipe: Ideogram4_6Pipeline, host: str = "127.0.0.1") -> Starlette:
+  validate_host(host)
   busy = threading.Lock()
 
   def error(detail: str, code: int) -> JSONResponse:
@@ -135,8 +146,8 @@ def create_app(pipe: Ideogram4_6Pipeline, host: str = "127.0.0.1") -> Starlette:
     if not length.isascii() or not length.isdecimal() or len(length) > 12:
       return error("A Content-Length is required.", 411)
     declared = int(length)
-    if declared > MAX_UPLOAD:
-      return error("Upload must be smaller than 24 MiB.", 413)
+    if declared > MAX_REQUEST:
+      return error("Multipart request is too large.", 413)
     if not busy.acquire(blocking=False):
       return error("The Spark is processing another edit. Try again shortly.", 409)
     handed_off = False
@@ -164,8 +175,8 @@ def create_app(pipe: Ideogram4_6Pipeline, host: str = "127.0.0.1") -> Starlette:
       message = await request.receive()
       if message["type"] == "http.request":
         received += len(message.get("body", b""))
-        if received > MAX_UPLOAD:
-          raise HTTPException(413, "Upload must be smaller than 24 MiB.")
+        if received > MAX_REQUEST:
+          raise HTTPException(413, "Multipart request is too large.")
         if received > declared or (
           not message.get("more_body") and received != declared
         ):
@@ -187,6 +198,8 @@ def create_app(pipe: Ideogram4_6Pipeline, host: str = "127.0.0.1") -> Starlette:
         raise ValueError(
           "Provide an image and an edit prompt (up to 4,096 characters)."
         )
+      if file.size is None or file.size > MAX_UPLOAD:
+        raise HTTPException(413, "Choose a file no larger than 24 MiB.")
       if raw_seed is None:
         seed = secrets.randbits(31)
       elif (
@@ -283,12 +296,21 @@ def main() -> None:
     action="store_true",
     help="Use unmasked SDPA for the editor's single unpadded sequence.",
   )
+  parser.add_argument(
+    "--optimize-denoiser",
+    action="store_true",
+    help="Reuse conditioning across steps and compile the BF16 rotary and MLP pointwise operations.",
+  )
   args = parser.parse_args()
-  if args.host in ("0.0.0.0", "::", "*"):
-    parser.error("Use a specific trusted LAN address or the default loopback address.")
+  try:
+    validate_host(args.host)
+  except ValueError as exc:
+    parser.error(str(exc))
   pipe = Ideogram4_6Pipeline.from_pretrained(
     config=Ideogram4_6PipelineConfig(
-      weights_repo=args.weights, unmasked_single_sample=args.unmasked_single_sample
+      weights_repo=args.weights,
+      unmasked_single_sample=args.unmasked_single_sample,
+      optimize_denoiser=args.optimize_denoiser,
     ),
     device="cuda",
     dtype=torch.bfloat16,

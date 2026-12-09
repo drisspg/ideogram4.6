@@ -7,6 +7,7 @@ flow-matching noise tokens to produce velocity predictions on image latents.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import torch
@@ -63,6 +64,18 @@ def _apply_rotary_pos_emb(
   q_embed = (q * cos) + (_rotate_half(q) * sin)
   k_embed = (k * cos) + (_rotate_half(k) * sin)
   return q_embed, k_embed
+
+
+@dataclass
+class DenoiserConditioning:
+  """Step-invariant input embeddings and positions for one packed request."""
+
+  text_and_reference: torch.Tensor
+  output_mask: torch.Tensor
+  image_embedding: torch.Tensor
+  reference_embedding: torch.Tensor
+  cos: torch.Tensor
+  sin: torch.Tensor
 
 
 class Ideogram4_6MRoPE(nn.Module):
@@ -124,6 +137,7 @@ class Ideogram4_6Attention(nn.Module):
     self.hidden_size = hidden_size
     self.num_heads = num_heads
     self.head_dim = hidden_size // num_heads
+    self.apply_rotary = _apply_rotary_pos_emb
 
     self.qkv = nn.Linear(hidden_size, hidden_size * 3, bias=False)
     self.norm_q = Ideogram4_6RMSNorm(self.head_dim, eps=eps)
@@ -151,7 +165,7 @@ class Ideogram4_6Attention(nn.Module):
     k = k.transpose(1, 2)
     v = v.transpose(1, 2)
 
-    q, k = _apply_rotary_pos_emb(q, k, cos, sin)
+    q, k = self.apply_rotary(q, k, cos, sin)
 
     # Block-diagonal mask from segment ids: (B, 1, L, L), True = attend.
     attn_mask = None
@@ -163,15 +177,22 @@ class Ideogram4_6Attention(nn.Module):
     return self.o(out)
 
 
+def _silu_mul(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
+  return F.silu(gate) * up
+
+
 class Ideogram4_6MLP(nn.Module):
   def __init__(self, dim: int, hidden_dim: int) -> None:
     super().__init__()
     self.w1 = nn.Linear(dim, hidden_dim, bias=False)
     self.w2 = nn.Linear(hidden_dim, dim, bias=False)
     self.w3 = nn.Linear(dim, hidden_dim, bias=False)
+    self.silu_mul: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None
 
   def forward(self, x: torch.Tensor) -> torch.Tensor:
-    return self.w2(F.silu(self.w1(x)) * self.w3(x))
+    if self.silu_mul is None:
+      return self.w2(F.silu(self.w1(x)) * self.w3(x))
+    return self.w2(self.silu_mul(self.w1(x), self.w3(x)))
 
 
 class Ideogram4_6TransformerBlock(nn.Module):
@@ -320,6 +341,53 @@ class Ideogram4_6Transformer(nn.Module):
   def device(self) -> torch.device:
     return next(self.parameters()).device
 
+  def compile_pointwise(self) -> None:
+    """Fuse repeated rotary and SwiGLU operations without compiling quantized modules."""
+    # Preserve the intermediate BF16 rounding of eager products.
+    compile_pointwise = torch.compile(
+      dynamic=True, fullgraph=True, options={"emulate_precision_casts": True}
+    )
+    rotary = compile_pointwise(_apply_rotary_pos_emb)
+    silu_mul = compile_pointwise(_silu_mul)
+    for layer in self.layers:
+      assert isinstance(layer, Ideogram4_6TransformerBlock)
+      layer.attention.apply_rotary = rotary
+      layer.feed_forward.silu_mul = silu_mul
+
+  def prepare_conditioning(
+    self,
+    llm_features: torch.Tensor,
+    ref_latents: torch.Tensor,
+    position_ids: torch.Tensor,
+    indicator: torch.Tensor,
+  ) -> DenoiserConditioning:
+    dtype = (
+      getattr(self.input_proj, "compute_dtype", None) or self.input_proj.weight.dtype
+    )
+    assert ref_latents.shape[-1] == self.config.ref_in_channels
+    indicator = indicator.to(torch.long)
+    text_end = llm_features.shape[1]
+    image = indicator == OUTPUT_IMAGE_INDICATOR
+    reference = indicator == INPUT_IMAGE_LATENT_INDICATOR
+    text_mask = (indicator[:, :text_end] == LLM_TOKEN_INDICATOR).to(dtype).unsqueeze(-1)
+    ref_mask = reference.to(dtype).unsqueeze(-1)
+    text = self.llm_cond_norm(llm_features.to(dtype) * text_mask)
+    text = self.llm_cond_proj(text) * text_mask
+    refs = self.ref_latent_proj(ref_latents.to(dtype) * ref_mask) * ref_mask
+    if text_end < indicator.shape[1]:
+      text = F.pad(text, (0, 0, 0, indicator.shape[1] - text_end))
+    cos, sin = self.rotary_emb(position_ids)
+    # The three projected modalities have disjoint support, so summing the two
+    # static ones first does not change the BF16 accumulation on any row.
+    return DenoiserConditioning(
+      text + refs,
+      image.to(dtype).unsqueeze(-1),
+      self.embed_image_indicator(image.long()),
+      self.reference_latent_indicator(reference.long()),
+      cos.to(dtype),
+      sin.to(dtype),
+    )
+
   def forward(
     self,
     *,
@@ -330,6 +398,7 @@ class Ideogram4_6Transformer(nn.Module):
     position_ids: torch.Tensor,
     segment_ids: torch.Tensor | None,
     indicator: torch.Tensor,
+    conditioning: DenoiserConditioning | None = None,
   ) -> torch.Tensor:
     """Velocity prediction.
 
@@ -345,71 +414,41 @@ class Ideogram4_6Transformer(nn.Module):
         row is an unpadded single sample.
       indicator: (B, L) per-token role: LLM_TOKEN_INDICATOR, OUTPUT_IMAGE_INDICATOR or
         INPUT_IMAGE_LATENT_INDICATOR.
+      conditioning: Optional embeddings prepared from this request's static inputs.
 
     Returns:
       (B, L, in_channels) velocity prediction in float32. Only the positions
       with ``indicator == OUTPUT_IMAGE_INDICATOR`` are meaningful.
     """
-    batch_size, seq_len, in_channels = x.shape
-    assert in_channels == self.config.in_channels
-
-    param_dtype = (
-      getattr(self.input_proj, "compute_dtype", None) or self.input_proj.weight.dtype
+    assert x.shape[-1] == self.config.in_channels
+    if conditioning is None:
+      conditioning = self.prepare_conditioning(
+        llm_features, ref_latents, position_ids, indicator
+      )
+    mask = conditioning.output_mask
+    x = self.input_proj(x.to(mask.dtype) * mask) * mask
+    h = (
+      x
+      + conditioning.text_and_reference
+      + conditioning.image_embedding
+      + conditioning.reference_embedding
     )
-    assert ref_latents.shape[-1] == self.config.ref_in_channels
-
-    x = x.to(param_dtype)
-    t = t.to(param_dtype)
-    llm_features = llm_features.to(param_dtype)
-    ref_latents = ref_latents.to(param_dtype)
-
-    indicator = indicator.to(torch.long)
-    text_end = llm_features.shape[1]
-    llm_token_mask = (
-      (indicator[:, :text_end] == LLM_TOKEN_INDICATOR).to(x.dtype).unsqueeze(-1)
-    )
-    output_image_mask = (indicator == OUTPUT_IMAGE_INDICATOR).to(x.dtype).unsqueeze(-1)
-    ref_latent_mask = (
-      (indicator == INPUT_IMAGE_LATENT_INDICATOR).to(x.dtype).unsqueeze(-1)
-    )
-
-    llm_features = llm_features * llm_token_mask
-    x = x * output_image_mask
-    ref_latents = ref_latents * ref_latent_mask
-
-    x = self.input_proj(x) * output_image_mask
-    ref_latents = self.ref_latent_proj(ref_latents) * ref_latent_mask
 
     # Keep shape (B, 1, ...) when t is per-sample so downstream adaln_modulation
     # projections don't pay for L identical copies.
-    t_cond = self.t_embedding(t)
+    t_cond = self.t_embedding(t.to(mask.dtype))
     if t.dim() == 1:
       t_cond = t_cond.unsqueeze(1)
     adaln_input = F.silu(self.adaln_proj(t_cond))
 
-    llm_features = self.llm_cond_norm(llm_features)
-    llm_features = self.llm_cond_proj(llm_features) * llm_token_mask
-
-    if text_end < seq_len:
-      llm_features = F.pad(llm_features, (0, 0, 0, seq_len - text_end))
-    h = x + llm_features + ref_latents
-
-    image_indicator_embedding = self.embed_image_indicator(
-      (indicator == OUTPUT_IMAGE_INDICATOR).to(torch.long)
-    )
-    h = h + image_indicator_embedding
-
-    ref_latent_indicator_embedding = self.reference_latent_indicator(
-      (indicator == INPUT_IMAGE_LATENT_INDICATOR).to(torch.long)
-    )
-    h = h + ref_latent_indicator_embedding
-
-    cos, sin = self.rotary_emb(position_ids)
-    cos = cos.to(h.dtype)
-    sin = sin.to(h.dtype)
-
     for layer in self.layers:
-      h = layer(h, segment_ids=segment_ids, cos=cos, sin=sin, adaln_input=adaln_input)
+      h = layer(
+        h,
+        segment_ids=segment_ids,
+        cos=conditioning.cos,
+        sin=conditioning.sin,
+        adaln_input=adaln_input,
+      )
 
     out = self.final_layer(h, c=adaln_input)
     return out.to(torch.float32)

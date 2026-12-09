@@ -73,8 +73,12 @@ def _load_safetensors_state_dict(
 ) -> dict[str, torch.Tensor]:
   state_dict = load_file(path)
   if device.type == "cuda":
-    # CUDA transfers from disk-backed mmap storage can be very slow on Spark.
-    return {name: tensor.clone() for name, tensor in state_dict.items()}
+    if device.index is None:
+      device = torch.device("cuda", torch.cuda.current_device())
+    props = torch.cuda.get_device_properties(device)
+    if (props.major, props.minor) == (12, 1) and "GB10" in props.name.split():
+      # CUDA transfers from disk-backed mmap storage can be very slow on Spark.
+      return {name: tensor.clone() for name, tensor in state_dict.items()}
   return state_dict
 
 
@@ -313,6 +317,7 @@ class Ideogram4_6PipelineConfig:
   compile_model: bool = False
   compile_mode: str = "default"
   unmasked_single_sample: bool = False
+  optimize_denoiser: bool = False
 
 
 def _check_image_size(
@@ -437,6 +442,8 @@ class Ideogram4_6Pipeline:
     dtype: torch.dtype,
   ) -> None:
     self.conditional_transformer = conditional_transformer
+    if config.optimize_denoiser and not config.compile_model:
+      conditional_transformer.compile_pointwise()
     self.text_encoder = text_encoder
     self.text_tokenizer = text_tokenizer
     self.autoencoder = autoencoder
@@ -955,6 +962,13 @@ class Ideogram4_6Pipeline:
       else inputs["segment_ids"]
     )
 
+    conditioning = (
+      self.conditional_transformer.prepare_conditioning(
+        llm_features, inputs["ref_latents"], inputs["position_ids"], inputs["indicator"]
+      )
+      if self.config.optimize_denoiser
+      else None
+    )
     for i in range(num_steps - 1, -1, -1):
       t = schedule_values[i + 1].expand(batch_size)
 
@@ -967,6 +981,7 @@ class Ideogram4_6Pipeline:
         position_ids=inputs["position_ids"],
         segment_ids=segment_ids,
         indicator=inputs["indicator"],
+        conditioning=conditioning,
       )
       v = out[:, cond_len:]
       delta = schedule_values[i] - schedule_values[i + 1]

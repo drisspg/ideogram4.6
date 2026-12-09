@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import bitsandbytes as bnb
 import pytest
@@ -20,12 +21,37 @@ from transformers import (
 
 from ideogram4.lora_magic_prompt import build_generative_model
 from ideogram4.modeling_ideogram4_6 import Ideogram4_6Config, Ideogram4_6Transformer
-from ideogram4.pipeline_ideogram4_6 import _build_transformer, _load_qwen3_vl
+from ideogram4.pipeline_ideogram4_6 import (
+  _build_transformer,
+  _load_qwen3_vl,
+  _load_safetensors_state_dict,
+)
 from ideogram4.quantized_loading import (
   FP8_TEXT_ENCODER_CONFIG_FLAG,
   Fp8Linear,
   quantize_weight_to_fp8,
 )
+
+
+@pytest.mark.parametrize(
+  ("target", "staged"),
+  [("cpu", False), ("cuda:0", False), ("cuda:1", True), ("cuda", True)],
+)
+def test_only_gb10_stages_mapped_weights(
+  monkeypatch: pytest.MonkeyPatch, target: str, staged: bool
+) -> None:
+  mapped = torch.ones(1)
+  monkeypatch.setattr(
+    "ideogram4.pipeline_ideogram4_6.load_file", lambda _: {"w": mapped}
+  )
+  devices = {
+    torch.device("cuda:0"): SimpleNamespace(name="NVIDIA H100", major=9, minor=0),
+    torch.device("cuda:1"): SimpleNamespace(name="NVIDIA GB10", major=12, minor=1),
+  }
+  monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+  monkeypatch.setattr(torch.cuda, "get_device_properties", devices.__getitem__)
+  loaded = _load_safetensors_state_dict("weights.safetensors", torch.device(target))
+  assert (loaded["w"].data_ptr() != mapped.data_ptr()) == staged
 
 
 @pytest.fixture

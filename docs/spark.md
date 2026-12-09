@@ -20,7 +20,8 @@ run the Python command directly.
 
 ## Browser editor
 
-The personal editor keeps one pipeline resident and processes one edit at a time.
+The personal editor requires Python 3.11 or newer, keeps one pipeline resident,
+and processes one edit at a time.
 Upload a still PNG or JPEG, describe the change, and click **Generate edit**.
 The output pane shows actual denoising previews every three steps. **Download PNG**
 saves the final image at the source dimensions, not the thumbnail resolution.
@@ -38,7 +39,10 @@ uses about 12 GiB more memory; the text encoder and other NF4 layers stay
 packed. Leave the option off on smaller devices. Add `--unmasked-single-sample`
 to avoid constructing an all-true attention mask for a single edit. On GB10
 this allows PyTorch to select flash attention. It can change pixel values
-slightly; omit it when comparing to the explicit-mask reference.
+slightly; omit it when comparing to the explicit-mask reference. With those
+two options, add **`--optimize-denoiser`** to reuse text and reference projections
+across steps and fuse the BF16 rotary and SwiGLU pointwise operations with
+ordinary PyTorch. The first request can pay a compilation cost.
 
 To launch manually from the checkout:
 
@@ -57,6 +61,17 @@ submit edits, and HTTP is not encrypted. On other networks, keep the loopback
 default and use the SSH tunnel. Do not expose this port to the Internet. When
 the editor is bound to the LAN address, use that address rather than
 `127.0.0.1` as the **remote** target of the SSH tunnel.
+
+To measure what a laptop client receives, run this against the **running**
+editor from a checkout with Python and requests installed:
+
+```bash
+python examples/bench_editor.py photo.png 'Turn the jacket red' --url http://SPARK_LAN_IP:7860 --seed 42 --runs 2
+```
+
+Each JSON line reports seconds from submission to each preview and the final
+PNG, plus its SHA-256 for repeat comparisons. This includes HTTP and image
+encoding but not browser rendering. The first edit at a new size can be colder.
 
 ## No-download iteration
 
@@ -79,8 +94,9 @@ This checks eager, ordinary `torch.compile`, and explicit FlexGEMM with the
 same inputs. It excludes the sibling/up and down projections, NF4 dequantization,
 and compilation time. On GB10 at 1,302 rows the warm CUDA graph medians were
 2.354, 2.103 and 2.140 ms respectively: the single fused FlexGEMM kernel did
-not beat ordinary compilation at this shape. The web service does not require
-nightly or this experimental kernel.
+not beat ordinary compilation at this shape. Measurements used PyTorch 2.14.0.dev20260706+cu132 and
+transformer-nuggets at `a1b9281`. The web service does not require nightly or
+this experimental kernel.
 
 ## Conditioning on the Spark
 

@@ -38,6 +38,29 @@ def upload(size=(513, 321)):
   return {"image": ("source.png", encoded.getvalue(), "image/png")}
 
 
+def test_ipv6_bind_is_rejected():
+  with pytest.raises(ValueError, match="IPv6"):
+    create_app(EditModel(), host="::1")
+
+
+def test_file_size_limit_excludes_multipart_overhead(monkeypatch):
+  files = upload()
+  name, data, mime = files["image"]
+  monkeypatch.setattr(editor, "MAX_UPLOAD", len(data))
+  with TestClient(
+    create_app(EditModel()),
+    base_url="http://localhost",
+    headers={"X-Editor-Request": "1"},
+  ) as client:
+    for content, expected in [(data + b"x", 413), (data, 200)]:
+      response = client.post(
+        "/api/edit",
+        files={"image": (name, content, mime)},
+        data={"prompt": "make it blue", "seed": "42"},
+      )
+      assert response.status_code == expected
+
+
 def test_local_editor_stream():
   with TestClient(create_app(EditModel()), base_url="http://localhost") as client:
     assert client.get("/").status_code == 200
@@ -107,7 +130,7 @@ def test_only_still_png_and_jpeg_with_white_background(fmt):
 
 def test_upload_errors_release_slot(monkeypatch):
   app = create_app(EditModel())
-  monkeypatch.setattr(editor, "MAX_UPLOAD", 256)
+  monkeypatch.setattr(editor, "MAX_REQUEST", 256)
   monkeypatch.setattr(editor, "UPLOAD_TIMEOUT", 0.05)
 
   async def exercise():
