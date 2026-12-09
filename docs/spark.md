@@ -44,6 +44,31 @@ two options, add **`--optimize-denoiser`** to reuse text and reference projectio
 across steps and fuse the BF16 rotary and SwiGLU pointwise operations with
 ordinary PyTorch. The first request can pay a compilation cost.
 
+### Choosing precision
+
+The editor's **Denoiser precision** menu selects the checkpoint **and** the
+arithmetic used by its quantized denoiser projections. It loads one pipeline at
+a time. The first edit after a switch pays the reload cost. Models that are not
+fully cached are shown as unavailable; an uploaded prompt never triggers a
+remote download.
+
+| Selection | Official weights | Denoiser computation |
+| --- | --- | --- |
+| NF4 | NF4 | BF16 activations. The fast service keeps decoded block weights resident. With `--fused-nf4-blocks` instead, decode packed weights tile by tile inside BF16 GEMM. |
+| NF4-A4 (experimental) | NF4 | Quantize block inputs to NF4 too. Decode both packed operands for BF16 tensor-core GEMM; this is **not** native NVIDIA NVFP4 arithmetic. |
+| FP8 | FP8 | Use the checkpoint's FP8 weights and row scales; dynamically scale activations to FP8 for supported denoiser projections. |
+| BF16 | BF16 | BF16 weights and activations, without quantization of these projections. |
+
+Text encoding, attention softmax, normalization, VAE, and sampling are not
+uniformly low precision. NF4-A4 and FP8 activation quantization can change the
+edit relative to BF16 activations; compare the result at the same seed. For
+model access and official repo IDs see the [model zoo](../README.md#model-zoo).
+
+To benchmark the fused NF4 projection against bitsandbytes and resident BF16
+using the actual weights, run `examples/bench_nf4_gemm.py --help`; pass
+`--checkpoint /path/to/nf4/snapshot/transformer --tokens 1302 6425 --peak-memory`.
+This measures a projection, not browser delivery or the whole edit.
+
 To launch manually from the checkout:
 
 ```bash

@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import gc
+import hashlib
 import io
 import json
 import logging
@@ -12,11 +14,14 @@ import secrets
 import socket
 import threading
 from collections.abc import AsyncIterator
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import anyio
 import torch
 import uvicorn
+from huggingface_hub import hf_hub_download
+from huggingface_hub.errors import LocalEntryNotFoundError
 from PIL import Image, ImageOps
 from starlette.applications import Starlette
 from starlette.datastructures import UploadFile
@@ -28,7 +33,8 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Route
 from starlette.types import Message, Receive, Scope, Send
 
-from ideogram4.low_precision import materialize_nf4_blocks
+from ideogram4.checkpoint_fp8 import enable_checkpoint_fp8_compute
+from ideogram4.low_precision import fuse_nf4_blocks, materialize_nf4_blocks
 from ideogram4.pipeline_ideogram4_6 import (
   Ideogram4_6Pipeline,
   Ideogram4_6PipelineConfig,
@@ -115,7 +121,179 @@ def resolve_bind_address(host: str) -> str:
   return address
 
 
-def create_app(pipe: Ideogram4_6Pipeline, host: str = "127.0.0.1") -> Starlette:
+@dataclass(frozen=True)
+class Checkpoint:
+  repo: str
+  revision: str
+  transformer_index_sha256: str
+  encoder_config_sha256: str
+  indexed_encoder: bool = True
+
+  def resolve(self, weights: str | None) -> Path:
+    """Resolve only local files and reject partial or mislabeled snapshots before eviction."""
+    try:
+      if weights is None or weights == self.repo:
+        # Resolve a serving file rather than asking snapshot_download for the
+        # entire repository (an offline cache need not include docs or LoRAs).
+        marker = hf_hub_download(
+          self.repo,
+          "transformer/config.json",
+          revision=self.revision,
+          local_files_only=True,
+        )
+        root = Path(marker).parent.parent
+      else:
+        root = Path(weights).expanduser().resolve()
+      denoiser = root / "transformer/diffusion_pytorch_model.safetensors.index.json"
+      encoder = root / "text_encoder"
+      # A --weights directory can have any name. Check the official manifests,
+      # not a substring of that name, before using it for this compute profile.
+      for manifest, digest in [
+        (denoiser, self.transformer_index_sha256),
+        (encoder / "config.json", self.encoder_config_sha256),
+      ]:
+        if hashlib.sha256(manifest.read_bytes()).hexdigest() != digest:
+          raise ValueError(f"{manifest.name} does not match the official checkpoint")
+      required = [
+        root / filename
+        for filename in (
+          "transformer/config.json",
+          "vae/config.json",
+          "vae/diffusion_pytorch_model.safetensors",
+          "tokenizer/tokenizer.json",
+          "tokenizer/tokenizer_config.json",
+          "tokenizer/chat_template.jinja",
+        )
+      ]
+      indices = [denoiser]
+      if self.indexed_encoder:
+        indices.append(encoder / "model.safetensors.index.json")
+      else:
+        required.append(encoder / "model.safetensors")
+      for index in indices:
+        shards = set(json.loads(index.read_bytes())["weight_map"].values())
+        if not shards:
+          raise ValueError(f"{index.name} lists no shards")
+        required.extend(index.parent / shard for shard in shards)
+      for filename in required:
+        if not filename.is_file():
+          raise FileNotFoundError(f"missing {filename.relative_to(root)}")
+    except (LocalEntryNotFoundError, OSError, KeyError, TypeError, ValueError) as exc:
+      raise ValueError(
+        f"Cannot use {self.repo} locally ({exc}). Install the complete official checkpoint "
+        f"with `hf download {self.repo} --revision {self.revision}` and check --weights."
+      ) from exc
+    return root
+
+
+CHECKPOINTS = {
+  "nf4": Checkpoint(
+    "ideogram-ai/Ideogram-4.6-dev-nf4",
+    "9de727a4a8b9a99fc1af7cabea5eeef5e132f1bf",
+    "849026bfa6e43f107ceb9b180ab2000297aeeb067804d31a456e2e3ce920bf6e",
+    "36542bc8a8e069aff05951a49340f3cd2169d83a32ef8f003eccd4673c1c5a9f",
+  ),
+  "fp8": Checkpoint(
+    "ideogram-ai/Ideogram-4.6-dev-fp8",
+    "ba43c51b4e8d93cf5f191205be0aa7b4a4dd4e72",
+    "e0e44dd348d17f0b928a107a95666092cb6c86d1b3bac5a904510be54ff2902d",
+    "1f989f6e502d370fdbfd8e6a28de2cb576492517fd633438f33ca8f43b0c5e17",
+  ),
+  "bf16": Checkpoint(
+    "ideogram-ai/Ideogram-4.6-dev",
+    "3293483fef40536b15b2edbb9696ecb870432493",
+    "300a1ccd26837792d1fe95509c0c248b15c17bf8d988df8e0d8027614a045036",
+    "24db0009fc4d7801f0d1698b489a8ac3a3f38de0330088fd18444ea274e6b756",
+    indexed_encoder=False,
+  ),
+}
+PRECISION_LABELS = {
+  "nf4": "NF4 W4A16 · BF16 activations",
+  "nf4-a4": "NF4 W4A4 · decoded to BF16 for GEMM",
+  "fp8": "FP8 W8A8 · FP8 denoiser GEMM",
+  "bf16": "BF16 · BF16 GEMM",
+}
+
+
+def checkpoint_kind(precision: str) -> str:
+  return "nf4" if precision == "nf4-a4" else precision
+
+
+@dataclass
+class EditorModels:
+  """Own the only resident pipeline. Selection runs at startup or inside the edit slot."""
+
+  default: str = "nf4"
+  weights: str | None = None
+  config: Ideogram4_6PipelineConfig = field(default_factory=Ideogram4_6PipelineConfig)
+  materialize_nf4: bool = False
+  fused_nf4: bool = False
+  resident: Ideogram4_6Pipeline | None = field(default=None, init=False)
+  precision: str | None = field(default=None, init=False)
+
+  def resolve(self, kind: str) -> Path:
+    if kind == "fp8" and not (
+      torch.version.cuda is not None
+      and torch.cuda.is_available()
+      and torch.cuda.get_device_capability() >= (9, 0)
+    ):
+      raise ValueError(
+        "FP8 W8A8 needs an NVIDIA CUDA device with compute capability 9.0 or newer. Choose another precision."
+      )
+    override = self.weights if kind == checkpoint_kind(self.default) else None
+    return CHECKPOINTS[kind].resolve(override)
+
+  def choices(self) -> dict[str, dict[str, str | bool]]:
+    available = {}
+    for kind in CHECKPOINTS:
+      try:
+        self.resolve(kind)
+      except ValueError:
+        available[kind] = False
+      else:
+        available[kind] = True
+    return {
+      name: {
+        "label": label,
+        "available": name == self.precision or available[checkpoint_kind(name)],
+      }
+      for name, label in PRECISION_LABELS.items()
+    }
+
+  def select(self, precision: str) -> Ideogram4_6Pipeline:
+    if self.resident is not None and self.precision == precision:
+      return self.resident
+    root = self.resolve(checkpoint_kind(precision))
+    self.precision = None
+    self.resident = None
+    gc.collect()
+    if torch.cuda.is_initialized():
+      torch.cuda.empty_cache()
+    pipe = Ideogram4_6Pipeline.from_pretrained(
+      config=replace(self.config, weights_repo=str(root)),
+      device="cuda",
+      dtype=torch.bfloat16,
+    )
+    if precision == "fp8":
+      if not enable_checkpoint_fp8_compute(pipe.conditional_transformer):
+        raise ValueError(
+          "No eligible checkpoint FP8 denoiser weights found for W8A8 compute."
+        )
+    elif precision == "nf4-a4":
+      fuse_nf4_blocks(pipe.conditional_transformer, quantize_activations=True)
+    elif precision == "nf4":
+      if self.materialize_nf4:
+        materialize_nf4_blocks(pipe.conditional_transformer)
+      elif self.fused_nf4:
+        fuse_nf4_blocks(pipe.conditional_transformer)
+    self.resident = pipe
+    self.precision = precision
+    return pipe
+
+
+def create_app(
+  pipe: Ideogram4_6Pipeline | EditorModels, host: str = "127.0.0.1"
+) -> Starlette:
   resolve_bind_address(host)
   busy = threading.Lock()
 
@@ -134,12 +312,26 @@ def create_app(pipe: Ideogram4_6Pipeline, host: str = "127.0.0.1") -> Starlette:
     )
 
   async def health(request: Request) -> Response:
+    profiles = {}
+    available = True
+    if isinstance(pipe, EditorModels):
+      choices = await anyio.to_thread.run_sync(pipe.choices)
+      available = any(option["available"] for option in choices.values())
+      profiles = {
+        "precisions": choices,
+        "precision": pipe.precision,
+        "default_precision": pipe.default,
+      }
     occupied = busy.locked()
+    message = "GPU busy" if occupied else "Spark ready"
+    if not occupied and not available:
+      message = "No precision available. Install a supported local checkpoint; checking again shortly."
     return JSONResponse(
       {
-        "ready": not occupied,
+        "ready": not occupied and available,
         "busy": occupied,
-        "message": "GPU busy" if occupied else "Spark ready",
+        **profiles,
+        "message": message,
       },
       headers=HEADERS,
     )
@@ -192,9 +384,20 @@ def create_app(pipe: Ideogram4_6Pipeline, host: str = "127.0.0.1") -> Starlette:
     upload_request = Request(request.scope, bounded_receive)
     try:
       with anyio.fail_after(UPLOAD_TIMEOUT):
-        form = await upload_request.form(max_files=1, max_fields=2, max_part_size=16384)
+        form = await upload_request.form(max_files=1, max_fields=3, max_part_size=16384)
       file = form.get("image")
       prompt = form.get("prompt")
+      precision = form.get(
+        "precision", pipe.default if isinstance(pipe, EditorModels) else None
+      )
+      if precision is not None and (
+        not isinstance(pipe, EditorModels)
+        or not isinstance(precision, str)
+        or precision not in PRECISION_LABELS
+      ):
+        raise ValueError(
+          "Unsupported precision. Choose a profile advertised by /api/health."
+        )
       raw_seed = form.get("seed")
       if (
         not isinstance(file, UploadFile)
@@ -237,12 +440,22 @@ def create_app(pipe: Ideogram4_6Pipeline, host: str = "127.0.0.1") -> Starlette:
       publish("preview", step=step, total=total, image=image_url(frame, "JPEG"))
 
     def render() -> None:
+      model: Ideogram4_6Pipeline | None = None
       try:
-        publish("status", message="Encoding your reference and prompt…")
         if stopped.is_set():
           return
+        if isinstance(pipe, EditorModels):
+          assert isinstance(precision, str)
+          if precision != pipe.precision:
+            publish("status", message=f"Loading {PRECISION_LABELS[precision]}…")
+          model = pipe.select(precision)
+        else:
+          model = pipe
+        if stopped.is_set():
+          return
+        publish("status", message="Encoding your reference and prompt…")
         with torch.inference_mode():
-          result = pipe(
+          result = model(
             prompt.strip(), reference_images=[[image]], seed=seed, on_preview=preview
           )[0]
         if not stopped.is_set():
@@ -257,6 +470,11 @@ def create_app(pipe: Ideogram4_6Pipeline, host: str = "127.0.0.1") -> Starlette:
         pass
       except ValueError as exc:
         publish("error", message=str(exc))
+      except torch.OutOfMemoryError:
+        publish(
+          "error",
+          message="The GPU ran out of memory. Choose a lower-memory precision or a smaller image and retry.",
+        )
       except Exception:
         logging.exception("Edit failed")
         publish(
@@ -264,6 +482,8 @@ def create_app(pipe: Ideogram4_6Pipeline, host: str = "127.0.0.1") -> Starlette:
           message="The edit failed on the Spark. Try a smaller image or check the service log.",
         )
       finally:
+        # A new worker can evict the model as soon as the slot is released.
+        model = None
         busy.release()
         loop.call_soon_threadsafe(events.put_nowait, None)
 
@@ -291,8 +511,23 @@ def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--host", default="127.0.0.1")
   parser.add_argument("--port", type=int, default=7860)
-  parser.add_argument("--weights", default="ideogram-ai/Ideogram-4.6-dev-nf4")
   parser.add_argument(
+    "--precision",
+    choices=PRECISION_LABELS,
+    default="nf4",
+    help="Default edit profile (default: nf4).",
+  )
+  parser.add_argument(
+    "--weights",
+    help="Local copy or official repo ID for the default profile's checkpoint. Other profiles use the offline Hugging Face cache.",
+  )
+  nf4 = parser.add_mutually_exclusive_group()
+  nf4.add_argument(
+    "--fused-nf4-blocks",
+    action="store_true",
+    help="Experimental packed NF4 × BF16 block GEMMs; unpack tiles inside a Triton kernel.",
+  )
+  nf4.add_argument(
     "--materialize-nf4-blocks",
     action="store_true",
     help="Use about 12 GiB extra memory to avoid repeatedly dequantizing attention and MLP weights.",
@@ -312,19 +547,22 @@ def main() -> None:
     address = resolve_bind_address(args.host)
   except ValueError as exc:
     parser.error(str(exc))
-  pipe = Ideogram4_6Pipeline.from_pretrained(
+  models = EditorModels(
+    default=args.precision,
+    weights=args.weights,
     config=Ideogram4_6PipelineConfig(
-      weights_repo=args.weights,
       unmasked_single_sample=args.unmasked_single_sample,
       optimize_denoiser=args.optimize_denoiser,
     ),
-    device="cuda",
-    dtype=torch.bfloat16,
+    materialize_nf4=args.materialize_nf4_blocks,
+    fused_nf4=args.fused_nf4_blocks,
   )
-  if args.materialize_nf4_blocks:
-    materialize_nf4_blocks(pipe.conditional_transformer)
+  try:
+    models.select(models.default)
+  except (ValueError, torch.OutOfMemoryError) as exc:
+    logging.warning("Default precision unavailable: %s", exc)
   uvicorn.run(
-    create_app(pipe, args.host),
+    create_app(models, args.host),
     host=address,
     port=args.port,
     proxy_headers=False,

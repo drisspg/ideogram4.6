@@ -1,0 +1,288 @@
+import hashlib
+import io
+import json
+import sys
+import threading
+import weakref
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import torch
+from PIL import Image
+
+pytest.importorskip("httpx")
+pytest.importorskip("starlette")
+pytest.importorskip("uvicorn")
+pytest.importorskip("python_multipart")
+from huggingface_hub import hf_hub_download
+from starlette.testclient import TestClient
+
+from ideogram4 import editor
+
+
+@pytest.fixture
+def cache(tmp_path, monkeypatch):
+  """Tiny component manifests in a real offline Hub cache layout."""
+  folders = {}
+  for kind, checkpoint in editor.CHECKPOINTS.items():
+    root = (
+      tmp_path
+      / ("models--" + checkpoint.repo.replace("/", "--"))
+      / "snapshots"
+      / checkpoint.revision
+    )
+    folders[kind] = root
+    for component in ("vae", "transformer", "text_encoder", "tokenizer"):
+      (root / component).mkdir(parents=True)
+    for name in (
+      "vae/config.json",
+      "vae/diffusion_pytorch_model.safetensors",
+      "transformer/config.json",
+      "transformer/shard1.safetensors",
+      "transformer/shard2.safetensors",
+      "tokenizer/tokenizer.json",
+      "tokenizer/chat_template.jinja",
+      "tokenizer/tokenizer_config.json",
+      "text_encoder/model.safetensors",
+    ):
+      (root / name).touch()
+    transformer = json.dumps(
+      {"weight_map": {kind: "shard1.safetensors", "bias": "shard2.safetensors"}}
+    ).encode()
+    encoder = json.dumps({"kind": kind}).encode()
+    (root / "transformer/diffusion_pytorch_model.safetensors.index.json").write_bytes(
+      transformer
+    )
+    (root / "text_encoder/config.json").write_bytes(encoder)
+    if kind != "bf16":
+      (root / "text_encoder/model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": "model.safetensors"}})
+      )
+    monkeypatch.setitem(
+      editor.CHECKPOINTS,
+      kind,
+      replace(
+        checkpoint,
+        transformer_index_sha256=hashlib.sha256(transformer).hexdigest(),
+        encoder_config_sha256=hashlib.sha256(encoder).hexdigest(),
+      ),
+    )
+
+  def offline(repo_id, filename, *, revision, local_files_only):
+    assert local_files_only
+    return hf_hub_download(
+      repo_id, filename, revision=revision, cache_dir=tmp_path, local_files_only=True
+    )
+
+  monkeypatch.setattr(editor, "hf_hub_download", offline)
+  return folders
+
+
+@pytest.fixture
+def service(cache, monkeypatch):
+  monkeypatch.setattr(torch.version, "cuda", "synthetic")
+  monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+  monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: (12, 1))
+  live = weakref.WeakSet()
+  loaded, rendered = [], []
+  loading, resume = threading.Event(), threading.Event()
+  resume.set()
+
+  class Pipeline:
+    def __init__(self, config, kind):
+      self.config = config
+      self.conditional_transformer = SimpleNamespace(compute="native")
+      self.kind = kind
+
+    def __call__(self, prompt, *, reference_images, **kwargs):
+      rendered.append((self.kind, self.conditional_transformer.compute))
+      return [reference_images[0][0]]
+
+  def load(*, config, device, dtype):
+    assert not live, "loading two full pipelines at once"
+    assert device == "cuda" and dtype == torch.bfloat16
+    kind = next(
+      name for name, folder in cache.items() if folder == Path(config.weights_repo)
+    )
+    loaded.append(kind)
+    loading.set()
+    assert resume.wait(5)
+    pipe = Pipeline(config, kind)
+    live.add(pipe)
+    return pipe
+
+  def fp8(model):
+    model.compute = "w8a8"
+    return 1
+
+  monkeypatch.setattr(editor.Ideogram4_6Pipeline, "from_pretrained", load)
+  monkeypatch.setattr(editor, "enable_checkpoint_fp8_compute", fp8)
+  monkeypatch.setattr(
+    editor,
+    "materialize_nf4_blocks",
+    lambda model: setattr(model, "compute", "materialized"),
+  )
+  monkeypatch.setattr(
+    editor,
+    "fuse_nf4_blocks",
+    lambda model, quantize_activations=False: setattr(
+      model, "compute", "w4a4" if quantize_activations else "w4a16"
+    ),
+  )
+
+  def start(*args):
+    apps = []
+    monkeypatch.setattr(sys, "argv", ["editor", *map(str, args)])
+    monkeypatch.setattr(editor.uvicorn, "run", lambda app, **kwargs: apps.append(app))
+    editor.main()
+    return TestClient(
+      apps[0], base_url="http://localhost", headers={"X-Editor-Request": "1"}
+    )
+
+  return SimpleNamespace(
+    start=start, loaded=loaded, rendered=rendered, loading=loading, resume=resume
+  )
+
+
+def edit(client, precision=None):
+  image = io.BytesIO()
+  Image.new("RGB", (256, 256)).save(image, "PNG")
+  data = {"prompt": "make it blue", "seed": "42"}
+  if precision is not None:
+    data["precision"] = precision
+  return client.post(
+    "/api/edit", files={"image": ("in.png", image.getvalue())}, data=data
+  )
+
+
+def last_event(response):
+  assert response.status_code == 200
+  return json.loads(response.text.splitlines()[-1])
+
+
+@pytest.mark.parametrize(
+  ("flag", "nf4_compute"),
+  [("--materialize-nf4-blocks", "materialized"), ("--fused-nf4-blocks", "w4a16")],
+)
+def test_switch_official_weights_and_denoiser_compute(
+  service, cache, flag, nf4_compute
+):
+  with service.start("--weights", cache["nf4"], flag) as client:
+    health = client.get("/api/health").json()
+    assert health["precision"] == "nf4"
+    assert set(health["precisions"]) == {"nf4", "nf4-a4", "fp8", "bf16"}
+    assert all(
+      value["available"] and value["label"] for value in health["precisions"].values()
+    )
+    for mode in [None, "fp8", "fp8", "bf16", "nf4-a4", None]:
+      assert last_event(edit(client, mode))["type"] == "result"
+      assert client.get("/api/health").json()["precision"] == (mode or "nf4")
+    assert service.loaded == ["nf4", "fp8", "bf16", "nf4", "nf4"]
+    assert service.rendered == [
+      ("nf4", nf4_compute),
+      ("fp8", "w8a8"),
+      ("fp8", "w8a8"),
+      ("bf16", "native"),
+      ("nf4", "w4a4"),
+      ("nf4", nf4_compute),
+    ]
+
+
+def test_incomplete_snapshot_and_arbitrary_precision_keep_resident(service, cache):
+  with service.start("--precision", "bf16") as client:
+    shard = cache["fp8"] / "transformer/shard2.safetensors"
+    shard.unlink()
+    health = client.get("/api/health").json()
+    assert (
+      health["precision"] == "bf16" and not health["precisions"]["fp8"]["available"]
+    )
+    assert edit(client, "other/model").status_code == 400
+    failure = last_event(edit(client, "fp8"))
+    assert (
+      failure["type"] == "error"
+      and "hf download" in failure["message"]
+      and shard.name in failure["message"]
+    )
+    assert last_event(edit(client))["type"] == "result"
+    assert service.loaded == ["bf16"]
+    shard.touch()
+    assert last_event(edit(client, "fp8"))["type"] == "result"
+
+
+@pytest.mark.parametrize("missing", [True, False], ids=["missing", "wrong-precision"])
+def test_bad_default_can_start_and_serve_another_profile(service, cache, missing):
+  weights = cache["nf4"] / "absent" if missing else cache["bf16"]
+  with service.start("--weights", weights) as client:
+    health = client.get("/api/health").json()
+    assert health["precision"] is None and not health["precisions"]["nf4"]["available"]
+    failure = last_event(edit(client))
+    assert failure["type"] == "error" and "Ideogram-4.6-dev-nf4" in failure["message"]
+    assert last_event(edit(client, "bf16"))["type"] == "result"
+    assert service.loaded == ["bf16"]
+
+
+def test_unsupported_fp8_gpu_does_not_evict_running_model(service, monkeypatch):
+  monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: (8, 9))
+  with service.start() as client:
+    assert not client.get("/api/health").json()["precisions"]["fp8"]["available"]
+    failure = last_event(edit(client, "fp8"))
+    assert failure["type"] == "error" and "9.0" in failure["message"]
+    assert client.get("/api/health").json()["precision"] == "nf4"
+    assert service.loaded == ["nf4"]
+
+
+def test_default_out_of_memory_does_not_block_smaller_profile(service, monkeypatch):
+  load = editor.Ideogram4_6Pipeline.from_pretrained
+
+  def limited_load(**kwargs):
+    if "dev-fp8" not in kwargs["config"].weights_repo:
+      raise torch.OutOfMemoryError("synthetic checkpoint OOM")
+    return load(**kwargs)
+
+  monkeypatch.setattr(editor.Ideogram4_6Pipeline, "from_pretrained", limited_load)
+  with service.start("--precision", "bf16") as client:
+    assert client.get("/api/health").json()["precision"] is None
+    assert last_event(edit(client, "fp8"))["type"] == "result"
+
+
+def test_no_local_checkpoints_report_waiting_until_weights_arrive(service, cache):
+  for root in cache.values():
+    (root / "transformer/shard1.safetensors").unlink()
+  with service.start() as client:
+    health = client.get("/api/health").json()
+    assert (
+      not health["ready"] and not health["busy"] and "No precision" in health["message"]
+    )
+    (cache["bf16"] / "transformer/shard1.safetensors").touch()
+    assert client.get("/api/health").json()["ready"]
+    assert last_event(edit(client, "bf16"))["type"] == "result"
+
+
+def test_no_silent_bf16_fallback_when_fp8_conversion_fails(service, monkeypatch):
+  with service.start() as client:
+    monkeypatch.setattr(editor, "enable_checkpoint_fp8_compute", lambda model: 0)
+    failure = last_event(edit(client, "fp8"))
+    assert failure["type"] == "error" and "No eligible" in failure["message"]
+    assert client.get("/api/health").json()["precision"] is None
+    assert not service.rendered
+    assert last_event(edit(client))["type"] == "result"
+    assert service.rendered == [("nf4", "native")]
+
+
+def test_concurrent_switch_is_rejected_while_load_holds_only_slot(service):
+  with service.start() as client, ThreadPoolExecutor(max_workers=1) as pool:
+    service.loading.clear()
+    service.resume.clear()
+    switch = pool.submit(edit, client, "fp8")
+    try:
+      assert service.loading.wait(3)
+      health = client.get("/api/health").json()
+      assert health["busy"] and health["precision"] is None
+      assert edit(client, "bf16").status_code == 409
+    finally:
+      service.resume.set()
+    assert last_event(switch.result(timeout=3))["type"] == "result"
+    assert client.get("/api/health").json()["precision"] == "fp8"
