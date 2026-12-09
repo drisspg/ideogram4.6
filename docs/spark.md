@@ -24,6 +24,9 @@ The personal editor keeps one pipeline resident and processes one edit at a time
 Upload a still PNG or JPEG, describe the change, and click **Generate edit**.
 The output pane shows actual denoising previews every three steps. **Download PNG**
 saves the final image at the source dimensions, not the thumbnail resolution.
+After an edit finishes, click **Compare** to inspect the original and final PNG
+side by side. **1:1 pixels** shows native resolution; drag either image to pan
+both together, or press **Fit** to see the whole image again.
 The upload limit is 24 MiB / 4 megapixels, with sides of 256–4096 pixels and
 an aspect ratio up to 6:1; the model also checks its 32-pixel edit grid.
 Prompts and images stay on the Spark. Unlike the CLI's hosted options, this
