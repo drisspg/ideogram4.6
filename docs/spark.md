@@ -37,24 +37,21 @@ to avoid constructing an all-true attention mask for a single edit. On GB10
 this allows PyTorch to select flash attention. It can change pixel values
 slightly; omit it when comparing to the explicit-mask reference.
 
-To launch manually from the checkout (one-time key setup; keep the key private):
+To launch manually from the checkout:
 
 ```bash
 uv pip install --python .venv/bin/python -e '.[editor]'
-install -d -m 700 ~/.config/ideogram46
-(umask 077; set -C; .venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(32))' > ~/.config/ideogram46/editor.key)
-gpu-run --no-wait 0 -- .venv/bin/python -m ideogram4.editor --key-file ~/.config/ideogram46/editor.key
+gpu-run --no-wait 0 -- .venv/bin/python -m ideogram4.editor
 ```
 
 The default listen address is loopback. On the laptop, forward the port with
 `ssh -N -L 7860:127.0.0.1:7860 USER@SPARK`, then open
-`http://127.0.0.1:7860`. Retrieve the access key using SSH and paste it into
-**Seed & access**. Alternatively open a URL ending in `/#key=YOUR_KEY`; the
-page removes the fragment after reading it and keeps the key in this tab only.
+`http://127.0.0.1:7860`.
 
 For direct access on trusted Wi-Fi, launch with `--host SPARK_LAN_IP` and open
-`http://SPARK_LAN_IP:7860` on the laptop. HTTP is not encrypted: use an SSH
-tunnel on other networks, and do not expose this port to the Internet. When
+`http://SPARK_LAN_IP:7860` on the laptop. Anyone who can reach that port can
+submit edits, and HTTP is not encrypted. On other networks, keep the loopback
+default and use the SSH tunnel. Do not expose this port to the Internet. When
 the editor is bound to the LAN address, use that address rather than
 `127.0.0.1` as the **remote** target of the SSH tunnel.
 

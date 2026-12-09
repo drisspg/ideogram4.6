@@ -29,7 +29,7 @@ summary { font-size:13px; color:var(--muted); font-weight:650 } details { margin
 <h2>Edit settings</h2>
 <span class="field-title">Source image</span><input id="file" type="file" accept="image/png,image/jpeg" hidden><button id="pick" type="button">＋ Choose or drop an image</button><p class="hint">PNG or JPEG · Up to 24 MiB and 4,194,304 pixels. Transparent pixels are composited on white.</p>
 <label for="prompt">Edit instruction</label><textarea id="prompt" placeholder="Turn the afternoon light into a warm sunset…" aria-describedby="promptHint" required></textarea><p class="hint" id="promptHint">Up to 4,096 characters.</p>
-<details><summary>Seed &amp; access</summary><label for="seed">Seed <span class="hint">(optional)</span></label><input id="seed" type="number" min="0" max="2147483647" step="1" placeholder="Random"><label for="key">Access key</label><input type="password" id="key" spellcheck="false" placeholder="Paste access key" autocomplete="off"><p class="hint">Stored only for this browser tab.</p></details>
+<details><summary>Seed</summary><label for="seed">Seed <span class="hint">(optional)</span></label><input id="seed" type="number" min="0" max="2147483647" step="1" placeholder="Random"></details>
 <div class="actions"><button type="submit" class="button" id="run" disabled>Generate edit →</button><button type="button" class="button" id="cancel" hidden>Cancel</button></div>
 </form>
 <section class="workspace panel" aria-label="Preview workspace">
@@ -43,24 +43,13 @@ summary { font-size:13px; color:var(--muted); font-weight:650 } details { margin
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-let accessKey = new URLSearchParams(location.hash.slice(1)).get('key');
-if (location.hash) history.replaceState(null, '', location.pathname + location.search);
-try {
-  if (accessKey !== null) sessionStorage.setItem('ideogram.key', accessKey);
-  else accessKey = sessionStorage.getItem('ideogram.key');
-} catch { /* Tab storage may be disabled. */ }
-$('key').value = accessKey || '';
-if (!$('key').value) $('key').closest('details').open = true;
+const requestOptions = { credentials:'omit', cache:'no-store', redirect:'error' };
 let ready = false, active = null, selected = null, sourceUrl = '', healthRequest, healthTimer;
-function requestOptions() {
-  const key = $('key').value.trim();
-  return { credentials:'omit', cache:'no-store', redirect:'error', headers:key ? {Authorization:'Bearer ' + key} : {} };
-}
 function sync() {
   const prompt = $('prompt').value.trim();
   $('prompt').setCustomValidity([...prompt].length > 4096 ? 'Use up to 4,096 characters.' : '');
-  $('run').disabled = !(ready && selected && prompt && $('prompt').validity.valid && $('key').value.trim() && $('seed').validity.valid) || !!active;
-  for (const id of ['file','pick','prompt','seed','key']) $(id).disabled = !!active;
+  $('run').disabled = !(ready && selected && prompt && $('prompt').validity.valid && $('seed').validity.valid) || !!active;
+  for (const id of ['file','pick','prompt','seed']) $(id).disabled = !!active;
   $('cancel').hidden = !active;
 }
 async function health(waiting=false) {
@@ -68,7 +57,7 @@ async function health(waiting=false) {
   const req = healthRequest = new AbortController();
   ready = false; sync(); $('retry').hidden = true; $('health').className = ''; $('health').textContent = waiting ? 'Waiting for Spark' : 'Checking connection…';
   try {
-    const res = await fetch('/api/health', {...requestOptions(), signal:req.signal});
+    const res = await fetch('/api/health', {...requestOptions, signal:req.signal});
     const data = await res.json();
     if (req !== healthRequest) return;
     ready = res.ok && data.ready === true;
@@ -115,8 +104,6 @@ $('pick').ondragover = () => { if (!active) $('pick').classList.add('over'); };
 $('pick').ondragleave = () => $('pick').classList.remove('over');
 $('pick').ondrop = e => { $('pick').classList.remove('over'); select(e.dataTransfer.files[0]); };
 $('prompt').oninput = $('seed').oninput = sync;
-$('key').oninput = () => { clearTimeout(healthTimer); healthRequest?.abort(); healthRequest = null; ready = false; sync(); };
-$('key').onchange = () => { try { sessionStorage.setItem('ideogram.key', $('key').value.trim()); } catch {} health(); };
 $('retry').onclick = () => health();
 async function* events(body) {
   const reader = body.getReader(), decoder = new TextDecoder(), fragments = [];
@@ -147,7 +134,7 @@ $('controls').onsubmit = async e => {
   const form = new FormData(); form.set('image',selected); form.set('prompt',$('prompt').value.trim());
   if ($('seed').value) form.set('seed',String($('seed').valueAsNumber));
   try {
-    const res = await fetch('/api/edit', {...requestOptions(), method:'POST', body:form, signal:req.signal});
+    const res = await fetch('/api/edit', {...requestOptions, method:'POST', headers:{'X-Editor-Request':'1'}, body:form, signal:req.signal});
     if (!res.ok) { waiting = res.status === 409; const data = await res.json().catch(() => ({})); throw Error(data.detail || `Request failed (${res.status}).`); }
     for await (const event of events(res.body)) {
       if (active !== req) return;

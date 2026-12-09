@@ -20,6 +20,8 @@ from PIL import Image, ImageOps
 from starlette.applications import Starlette
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
+from starlette.middleware import Middleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
@@ -97,16 +99,8 @@ class EditStream(StreamingResponse):
       self.stopped.set()
 
 
-def create_app(pipe: Ideogram4_6Pipeline, key: str) -> Starlette:
-  if not key:
-    raise ValueError("The editor requires an access key.")
-  expected = f"Bearer {key}".encode()
+def create_app(pipe: Ideogram4_6Pipeline, host: str = "127.0.0.1") -> Starlette:
   busy = threading.Lock()
-
-  def authorized(request: Request) -> bool:
-    return secrets.compare_digest(
-      request.headers.get("authorization", "").encode(), expected
-    )
 
   def error(detail: str, code: int) -> JSONResponse:
     return JSONResponse({"detail": detail}, status_code=code, headers=HEADERS)
@@ -123,8 +117,6 @@ def create_app(pipe: Ideogram4_6Pipeline, key: str) -> Starlette:
     )
 
   async def health(request: Request) -> Response:
-    if not authorized(request):
-      return error("Enter the editor access key.", 401)
     occupied = busy.locked()
     return JSONResponse(
       {
@@ -136,8 +128,9 @@ def create_app(pipe: Ideogram4_6Pipeline, key: str) -> Starlette:
     )
 
   async def edit(request: Request) -> Response:
-    if not authorized(request):
-      return error("Enter the editor access key.", 401)
+    # A foreign page cannot send this header without a successful CORS preflight.
+    if request.headers.get("x-editor-request") != "1":
+      return error("Submit the edit from the editor page.", 403)
     length = request.headers.get("content-length", "")
     if not length.isascii() or not length.isdecimal() or len(length) > 12:
       return error("A Content-Length is required.", 411)
@@ -264,11 +257,14 @@ def create_app(pipe: Ideogram4_6Pipeline, key: str) -> Starlette:
     return response
 
   return Starlette(
+    middleware=[
+      Middleware(TrustedHostMiddleware, allowed_hosts=[host, "localhost", "127.0.0.1"])
+    ],
     routes=[
       Route("/", index),
       Route("/api/health", health),
       Route("/api/edit", edit, methods=["POST"]),
-    ]
+    ],
   )
 
 
@@ -276,7 +272,6 @@ def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--host", default="127.0.0.1")
   parser.add_argument("--port", type=int, default=7860)
-  parser.add_argument("--key-file", type=Path, required=True)
   parser.add_argument("--weights", default="ideogram-ai/Ideogram-4.6-dev-nf4")
   parser.add_argument(
     "--materialize-nf4-blocks",
@@ -289,11 +284,8 @@ def main() -> None:
     help="Use unmasked SDPA for the editor's single unpadded sequence.",
   )
   args = parser.parse_args()
-  key = args.key_file.read_text().strip()
-  if len(key) < 24:
-    parser.error(
-      "--key-file must contain a random access key of at least 24 characters"
-    )
+  if args.host in ("0.0.0.0", "::", "*"):
+    parser.error("Use a specific trusted LAN address or the default loopback address.")
   pipe = Ideogram4_6Pipeline.from_pretrained(
     config=Ideogram4_6PipelineConfig(
       weights_repo=args.weights, unmasked_single_sample=args.unmasked_single_sample
@@ -304,7 +296,7 @@ def main() -> None:
   if args.materialize_nf4_blocks:
     materialize_nf4_blocks(pipe.conditional_transformer)
   uvicorn.run(
-    create_app(pipe, key),
+    create_app(pipe, args.host),
     host=args.host,
     port=args.port,
     proxy_headers=False,

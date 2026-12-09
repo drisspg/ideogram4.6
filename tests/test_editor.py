@@ -39,10 +39,13 @@ def upload(size=(513, 321)):
 
 
 def test_local_editor_stream():
-  with TestClient(create_app(EditModel(), "test-key")) as client:
+  with TestClient(create_app(EditModel()), base_url="http://localhost") as client:
     assert client.get("/").status_code == 200
-    assert client.post("/api/edit").status_code == 401
-    client.headers["Authorization"] = "Bearer test-key"
+    assert (
+      client.get("/api/health", headers={"Host": "other.example"}).status_code == 400
+    )
+    assert client.post("/api/edit").status_code == 403
+    client.headers["X-Editor-Request"] = "1"
     assert client.get("/api/health").json()["ready"]
     result = client.post(
       "/api/edit", files=upload(), data={"prompt": "make it blue", "seed": "42"}
@@ -82,7 +85,9 @@ def test_only_still_png_and_jpeg_with_white_background(fmt):
   else:
     frame.save(encoded, fmt)
   with TestClient(
-    create_app(ImageModel(), "key"), headers={"Authorization": "Bearer key"}
+    create_app(ImageModel()),
+    base_url="http://localhost",
+    headers={"X-Editor-Request": "1"},
   ) as client:
     response = client.post(
       "/api/edit",
@@ -101,7 +106,7 @@ def test_only_still_png_and_jpeg_with_white_background(fmt):
 
 
 def test_upload_errors_release_slot(monkeypatch):
-  app = create_app(EditModel(), "key")
+  app = create_app(EditModel())
   monkeypatch.setattr(editor, "MAX_UPLOAD", 256)
   monkeypatch.setattr(editor, "UPLOAD_TIMEOUT", 0.05)
 
@@ -116,8 +121,8 @@ def test_upload_errors_release_slot(monkeypatch):
 
     async with httpx.AsyncClient(
       transport=httpx.ASGITransport(app=app),
-      base_url="http://editor",
-      headers={"Authorization": "Bearer key"},
+      base_url="http://localhost",
+      headers={"X-Editor-Request": "1"},
     ) as client:
       for body, length, code in [
         (oversized(), 240, 413),
@@ -158,13 +163,13 @@ def test_disconnect_keeps_slot_until_worker_stops(spec_version):
         raise
       return [reference_images[0][0]]
 
-  app = create_app(WaitingModel(), "key")
+  app = create_app(WaitingModel())
 
   async def exercise():
     post = httpx.Request(
       "POST",
-      "http://editor/api/edit",
-      headers={"Authorization": "Bearer key"},
+      "http://localhost/api/edit",
+      headers={"X-Editor-Request": "1"},
       files=upload(),
       data={"prompt": "edit"},
     )
@@ -186,8 +191,8 @@ def test_disconnect_keeps_slot_until_worker_stops(spec_version):
 
     async with httpx.AsyncClient(
       transport=httpx.ASGITransport(app=app),
-      base_url="http://editor",
-      headers={"Authorization": "Bearer key"},
+      base_url="http://localhost",
+      headers={"X-Editor-Request": "1"},
     ) as client:
       response = asyncio.create_task(app(scope, incoming.get, send))
       try:
@@ -214,7 +219,9 @@ def test_disconnect_keeps_slot_until_worker_stops(spec_version):
 
 def test_bad_uploads_do_not_occupy_gpu_slot():
   with TestClient(
-    create_app(EditModel(), "test-key"), headers={"Authorization": "Bearer test-key"}
+    create_app(EditModel()),
+    base_url="http://localhost",
+    headers={"X-Editor-Request": "1"},
   ) as client:
     for files in ({"image": ("bad.png", b"not an image")}, upload((100, 64))):
       assert (
