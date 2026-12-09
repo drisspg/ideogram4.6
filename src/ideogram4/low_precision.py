@@ -7,7 +7,6 @@ an additional dense copy of the entire transformer on the device.
 from __future__ import annotations
 
 from collections.abc import Callable
-from functools import partial
 
 import bitsandbytes as bnb
 import torch
@@ -38,17 +37,41 @@ TORCHAO_MODES = (
 )
 
 
-def _linear_quantizer(engine: str) -> Callable[[nn.Module], None]:
+def _nvfp4_scale(x: torch.Tensor) -> torch.Tensor:
+  from torchao.prototype.mx_formats.nvfp4_tensor import per_tensor_amax_to_scale
+
+  low, high = x.aminmax()
+  scale = per_tensor_amax_to_scale(torch.maximum(-low, high))
+  # Keep 1 / (tensor_scale * block_scale) finite even for an all-zero tensor.
+  return scale.clamp_min_(
+    torch.finfo(torch.float32).tiny / torch.finfo(torch.float8_e4m3fn).tiny
+  )
+
+
+class _NVFP4Linear(nn.Linear):
+  def forward(self, x: torch.Tensor) -> torch.Tensor:
+    from torchao.prototype.mx_formats.nvfp4_tensor import NVFP4Tensor
+
+    # torchao 0.17's implicit activation cast does not bound its tensor scale.
+    activation = NVFP4Tensor.to_nvfp4(
+      x.reshape(-1, self.in_features).contiguous(),
+      per_tensor_scale=_nvfp4_scale(x),
+      is_swizzled_scales=True,
+    )
+    if self.bias is None:
+      result = torch.mm(activation, self.weight.t())
+    else:
+      result = torch.addmm(self.bias, activation, self.weight.t())
+    return result.reshape(*x.shape[:-1], self.out_features)
+
+
+def _linear_quantizer(engine: str) -> Callable[[nn.Module], nn.Module]:
   if engine == "nvfp4":
     from torchao.prototype.mx_formats.nvfp4_tensor import (
       NVFP4Tensor,
       QuantizeTensorToNVFP4Kwargs,
-      per_tensor_amax_to_scale,
     )
-    from torchao.utils import is_sm_at_least_100
 
-    if not is_sm_at_least_100():
-      raise ValueError("nvfp4 requires CUDA compute capability >= 10.0")
     # The fused activation cast needs a separately built MSLK extension.
     act_kwargs = QuantizeTensorToNVFP4Kwargs(
       use_dynamic_per_tensor_scale=True,
@@ -56,22 +79,20 @@ def _linear_quantizer(engine: str) -> Callable[[nn.Module], None]:
       is_swizzled_scales=True,
     )
 
-    def quantize_nvfp4(layer: nn.Module) -> None:
+    def quantize_nvfp4(layer: nn.Module) -> nn.Module:
       assert isinstance(layer, nn.Linear)
-      low, high = layer.weight.aminmax()
-      scale = per_tensor_amax_to_scale(torch.maximum(-low, high))
-      # The weight multiplier is 1 / (tensor_scale * block_scale).
-      # Bound it even for an all-zero weight with minimum FP8 block scales.
-      scale.clamp_min_(
-        torch.finfo(torch.float32).tiny / torch.finfo(torch.float8_e4m3fn).tiny
+      result = _NVFP4Linear(
+        layer.in_features, layer.out_features, bias=False, device="meta"
       )
       weight = NVFP4Tensor.to_nvfp4(
         layer.weight,
-        per_tensor_scale=scale,
+        per_tensor_scale=_nvfp4_scale(layer.weight),
         is_swizzled_scales=True,
         act_quant_kwargs=act_kwargs,
       )
-      layer.weight = nn.Parameter(weight, requires_grad=False)
+      result.weight = nn.Parameter(weight, requires_grad=False)
+      result.bias = layer.bias
+      return result
 
     return quantize_nvfp4
   if engine.startswith("mxfp8"):
@@ -83,7 +104,12 @@ def _linear_quantizer(engine: str) -> Callable[[nn.Module], None]:
     config = MXDynamicActivationMXWeightConfig(
       scaling_mode=ScaleCalculationMode(rounding)
     )
-    return partial(quantize_, config=config)
+
+    def quantize_mxfp8(layer: nn.Module) -> nn.Module:
+      quantize_(layer, config=config)
+      return layer
+
+    return quantize_mxfp8
 
   from torchao.float8.inference import Float8MMConfig
   from torchao.quantization import PerRow, PerTensor
@@ -93,13 +119,8 @@ def _linear_quantizer(engine: str) -> Callable[[nn.Module], None]:
     QuantizeTensorToFloat8Kwargs,
   )
   from torchao.quantization.utils import recommended_inductor_config_setter
-  from torchao.utils import is_sm_at_least_89, is_sm_at_least_90
 
   rowwise = engine == "fp8_row"
-  if not (is_sm_at_least_90() if rowwise else is_sm_at_least_89()):
-    raise ValueError(
-      f"{engine} requires CUDA compute capability >= {'9.0' if rowwise else '8.9'}"
-    )
   recommended_inductor_config_setter()
   # torchao 0.17's module config only bounds the activation amax. Use the
   # tensor API to keep the reciprocal finite for zero weights as well.
@@ -109,7 +130,7 @@ def _linear_quantizer(engine: str) -> Callable[[nn.Module], None]:
     granularity=granularity, hp_value_lb=lb, kernel_preference=KernelPreference.TORCH
   )
 
-  def quantize_float8(layer: nn.Module) -> None:
+  def quantize_float8(layer: nn.Module) -> nn.Module:
     assert isinstance(layer, nn.Linear)
     weight = Float8Tensor.from_hp(
       layer.weight,
@@ -120,11 +141,14 @@ def _linear_quantizer(engine: str) -> Callable[[nn.Module], None]:
       mm_config=Float8MMConfig(use_fast_accum=True),
     )
     layer.weight = nn.Parameter(weight, requires_grad=False)
+    return layer
 
   return quantize_float8
 
 
-def _eligible(linear: nn.Linear, name: str, engine: str, scope: str) -> bool:
+def _eligible(
+  linear: nn.Linear | Fp8Linear, name: str, engine: str, scope: str
+) -> bool:
   if scope:
     if ".feed_forward." not in name:
       return False
@@ -133,10 +157,6 @@ def _eligible(linear: nn.Linear, name: str, engine: str, scope: str) -> bool:
     if scope == "_mlp_down" and not name.endswith(".w2"):
       return False
   if "embed" in name:
-    return False
-  # With no references this projection's input is all zero. NVFP4's
-  # dynamic per-tensor scale would be zero and its block scales become NaN.
-  if engine == "nvfp4" and name == "ref_latent_proj":
     return False
   n, k = linear.out_features, linear.in_features
   block = 32 if engine.startswith("mxfp8") else 16
@@ -231,7 +251,30 @@ def configure_transformer_precision(
       f"{mode} cannot consume NF4 weights; use a BF16 or weight-only FP8 checkpoint"
     )
   engine, separator, suffix = mode.partition("_mlp")
+  # Preflight every target before replacing even the first packed FP8 layer.
+  names = []
+  targets = set()
+  devices = set()
+  for name, layer in model.named_modules():
+    if isinstance(layer, (Fp8Linear, nn.Linear)):
+      names.append(name)
+      if mode != "bf16" and _eligible(layer, name, engine, separator + suffix):
+        targets.add(name)
+        devices.add(layer.weight.device)
   if mode != "bf16":
+    if not targets:
+      raise ValueError(f"{mode} found no eligible transformer Linear layers")
+    required = {"fp8": (8, 9), "fp8_row": (9, 0)}.get(engine, (10, 0))
+    for device in devices:
+      if (
+        device.type != "cuda"
+        or torch.version.cuda is None
+        or torch.cuda.get_device_capability(device) < required
+      ):
+        raise ValueError(
+          f"{mode} requires CUDA compute capability >= {required[0]}.{required[1]} "
+          f"on target device {device}"
+        )
     try:
       quantize_linear = _linear_quantizer(engine)
     except ImportError as error:
@@ -239,21 +282,13 @@ def configure_transformer_precision(
         f"{mode} requires a compatible torchao installation (tested API: 0.17.0)"
       ) from error
 
-  # Keep names rather than module references: release each replaced FP8 weight
-  # before allocating the next layer's dense and requantized weights.
-  names = [
-    name
-    for name, layer in model.named_modules()
-    if isinstance(layer, (Fp8Linear, nn.Linear))
-  ]
-  converted = 0
   for name in names:
     layer = model.get_submodule(name)
     if isinstance(layer, Fp8Linear):
       layer = _materialize(layer)
       model.set_submodule(name, layer)
     assert isinstance(layer, nn.Linear)
-    if mode == "bf16" or not _eligible(layer, name, engine, separator + suffix):
+    if name not in targets:
       continue
     target: nn.Module = layer
     if (
@@ -262,8 +297,4 @@ def configure_transformer_precision(
       and layer.out_features == 12288
     ):
       target = AdaptiveOutputPaddedLinear(layer, 14336)
-      model.set_submodule(name, target)
-    quantize_linear(target)
-    converted += 1
-  if mode != "bf16" and not converted:
-    raise ValueError(f"{mode} found no eligible transformer Linear layers")
+    model.set_submodule(name, quantize_linear(target))

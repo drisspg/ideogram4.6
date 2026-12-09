@@ -64,6 +64,31 @@ def test_rejects_nf4_instead_of_quantizing_its_packed_bytes():
     configure_transformer_precision(model, "mxfp8", dtype=torch.bfloat16)
 
 
+@pytest.mark.parametrize("mode", ["fp8", "fp8_row", "mxfp8", "nvfp4"])
+def test_rejects_cpu_quantization_target_before_materializing_weights(mode):
+  packed = Fp8Linear(2, 3, bias=False, compute_dtype=torch.bfloat16)
+  model = nn.Sequential(packed, nn.Linear(128, 1152, dtype=torch.bfloat16))
+  with pytest.raises(ValueError, match=rf"{mode}.*CUDA.*cpu"):
+    configure_transformer_precision(model, mode, dtype=torch.bfloat16)
+  assert model[0] is packed
+
+
+def test_checks_capability_of_each_quantization_target(monkeypatch):
+  packed = Fp8Linear(2, 3, bias=False, compute_dtype=torch.bfloat16)
+  model = nn.Sequential(packed, nn.Linear(128, 1152), nn.Linear(128, 1152))
+  devices = {id(model[i].weight): torch.device(f"cuda:{i}") for i in (1, 2)}
+  monkeypatch.setattr(nn.Parameter, "device", property(lambda w: devices[id(w)]))
+  monkeypatch.setattr(torch.version, "cuda", "12.8")
+  monkeypatch.setattr(
+    torch.cuda,
+    "get_device_capability",
+    lambda device=None: (9, 0) if device == devices[id(model[2].weight)] else (10, 0),
+  )
+  with pytest.raises(ValueError, match=r"mxfp8.*10\.0.*cuda:2"):
+    configure_transformer_precision(model, "mxfp8", dtype=torch.bfloat16)
+  assert model[0] is packed
+
+
 @pytest.mark.parametrize("tokens", [2, 3])
 def test_padded_linear_preserves_output_on_either_side_of_threshold(tokens):
   layer = nn.Linear(4, 8)
@@ -129,6 +154,10 @@ def test_cuda_linear_prediction(mode, all_zero, weight_only):
   torch.testing.assert_close(
     actual, expected, rtol=2 * torch.finfo(x.dtype).eps, atol=0
   )
+  if mode == "nvfp4" and not all_zero:
+    # A zero activation with nonzero weights must return exactly the bias.
+    actual = model(torch.zeros_like(x))
+    torch.testing.assert_close(actual, model[0].bias.expand_as(actual), rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("mode", ["fp8", "fp8_row", "mxfp8", "nvfp4"])
