@@ -6,7 +6,7 @@ an additional dense copy of the entire transformer on the device.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 import bitsandbytes as bnb
 import torch
@@ -210,31 +210,85 @@ class AdaptiveOutputPaddedLinear(nn.Module):
     return self.linear(x)
 
 
-@torch.no_grad()
-def materialize_nf4_blocks(model: Ideogram4_6Transformer) -> None:
-  """Keep BF16 attention and MLP weights resident instead of unpacking them every step."""
-  converted = 0
+def _nf4_block_projections(
+  model: Ideogram4_6Transformer,
+) -> Iterator[tuple[nn.Module, str, bnb.nn.Linear4bit]]:
+  found = False
   for block in model.layers:
     assert isinstance(block, Ideogram4_6TransformerBlock)
     for projections in (block.attention, block.feed_forward):
       for name, layer in projections.named_children():
-        if not isinstance(layer, bnb.nn.Linear4bit):
-          continue
-        # Match bitsandbytes' multi-token matmul: dequantize using checkpoint
-        # scales/dtype, then cast. Casting the scales themselves changes results.
-        w = bnb.functional.dequantize_4bit(layer.weight.t(), layer.weight.quant_state)
-        dense = nn.Linear(
-          layer.in_features,
-          layer.out_features,
-          bias=layer.bias is not None,
-          device="meta",
-        )
-        dense.weight = nn.Parameter(w.to(torch.bfloat16).t(), requires_grad=False)
-        dense.bias = layer.bias
-        setattr(projections, name, dense)
-        converted += 1
-  if not converted:
+        if isinstance(layer, bnb.nn.Linear4bit):
+          found = True
+          yield projections, name, layer
+  if not found:
     raise ValueError("No NF4 attention or MLP weights found in the denoiser")
+
+
+@torch.no_grad()
+def materialize_nf4_blocks(model: Ideogram4_6Transformer) -> None:
+  """Keep BF16 attention and MLP weights resident instead of unpacking them every step."""
+  for projections, name, layer in _nf4_block_projections(model):
+    # Match bitsandbytes' multi-token matmul: dequantize using checkpoint
+    # scales/dtype, then cast. Casting the scales themselves changes results.
+    w = bnb.functional.dequantize_4bit(layer.weight.t(), layer.weight.quant_state)
+    dense = nn.Linear(
+      layer.in_features, layer.out_features, bias=layer.bias is not None, device="meta"
+    )
+    dense.weight = nn.Parameter(w.to(torch.bfloat16).t(), requires_grad=False)
+    dense.bias = layer.bias
+    setattr(projections, name, dense)
+
+
+class _PackedNF4Projection(nn.Module):
+  packed: torch.Tensor
+  absmax: torch.Tensor
+  code: torch.Tensor
+
+  def __init__(self, layer: bnb.nn.Linear4bit, quantize_activations: bool) -> None:
+    super().__init__()
+    state = layer.weight.quant_state
+    if (
+      state is None
+      or state.quant_type != "nf4"
+      or state.blocksize != 64
+      or state.nested
+      or state.dtype not in (torch.float32, torch.bfloat16)
+      or layer.compute_dtype != torch.bfloat16
+      or layer.weight.device.type != "cuda"
+      or torch.version.cuda is None
+      or layer.in_features % 64
+    ):
+      raise ValueError(
+        "Fused NF4 requires CUDA BF16 compute and non-nested NF4 weights in blocks of 64."
+      )
+    from ideogram4.nf4_gemm import nf4_linear
+
+    self._linear = nf4_linear
+    self.quantize_activations = quantize_activations
+    self.register_buffer("packed", layer.weight.data)
+    self.register_buffer("absmax", state.absmax)
+    self.register_buffer("code", state.code)
+    self.bias = layer.bias
+
+  def forward(self, x: torch.Tensor) -> torch.Tensor:
+    return self._linear(
+      x,
+      self.packed,
+      self.absmax,
+      self.code,
+      self.bias,
+      quantize_activations=self.quantize_activations,
+    )
+
+
+@torch.no_grad()
+def fuse_nf4_blocks(
+  model: Ideogram4_6Transformer, *, quantize_activations: bool = False
+) -> None:
+  """Keep checkpoint NF4 codes packed and decode tiles inside each block GEMM."""
+  for projections, name, layer in _nf4_block_projections(model):
+    setattr(projections, name, _PackedNF4Projection(layer, quantize_activations))
 
 
 @torch.no_grad()
