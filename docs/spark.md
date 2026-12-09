@@ -65,6 +65,15 @@ and relative L2 output error against the same block before conversion. It does
 quality. Change `--tokens` to probe a different packed sequence length;
 `--help` lists the available precision modes.
 
+To isolate the BF16 MLP gate on a QUACK-capable PyTorch nightly, run
+`gpu-run --no-wait 0 -- ~/.venvs/nightly/bin/python examples/bench_flex_gate.py --tokens 1302`.
+This checks eager, ordinary `torch.compile`, and explicit FlexGEMM with the
+same inputs. It excludes the sibling/up and down projections, NF4 dequantization,
+and compilation time. On GB10 at 1,302 rows the warm CUDA graph medians were
+2.354, 2.103 and 2.140 ms respectively: the single fused FlexGEMM kernel did
+not beat ordinary compilation at this shape. The web service does not require
+nightly or this experimental kernel.
+
 ## Conditioning on the Spark
 
 The editor doesn't run the text encoder on all the image and reference tokens.
