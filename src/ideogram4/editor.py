@@ -34,7 +34,7 @@ from starlette.routing import Route
 from starlette.types import Message, Receive, Scope, Send
 
 from ideogram4.checkpoint_fp8 import enable_checkpoint_fp8_compute
-from ideogram4.low_precision import fuse_nf4_blocks
+from ideogram4.low_precision import enable_native_blocks, require_native_support
 from ideogram4.pipeline_ideogram4_6 import (
   Ideogram4_6Pipeline,
   Ideogram4_6PipelineConfig,
@@ -187,12 +187,6 @@ class Checkpoint:
 
 
 CHECKPOINTS = {
-  "nf4": Checkpoint(
-    "ideogram-ai/Ideogram-4.6-dev-nf4",
-    "9de727a4a8b9a99fc1af7cabea5eeef5e132f1bf",
-    "849026bfa6e43f107ceb9b180ab2000297aeeb067804d31a456e2e3ce920bf6e",
-    "36542bc8a8e069aff05951a49340f3cd2169d83a32ef8f003eccd4673c1c5a9f",
-  ),
   "fp8": Checkpoint(
     "ideogram-ai/Ideogram-4.6-dev-fp8",
     "ba43c51b4e8d93cf5f191205be0aa7b4a4dd4e72",
@@ -207,10 +201,12 @@ CHECKPOINTS = {
     indexed_encoder=False,
   ),
 }
+NATIVE_PROFILES = {"nvfp4", "mxfp8"}
 PRECISION_LABELS = {
-  "nf4": "NF4 W4A16 · BF16 activations",
   "fp8": "FP8 W8A8 · FP8 denoiser GEMM",
   "bf16": "BF16 · BF16 GEMM",
+  "nvfp4": "NVFP4 W4A4 · block-scaled denoiser GEMM",
+  "mxfp8": "MXFP8 W8A8 · block-scaled denoiser GEMM",
 }
 
 
@@ -218,24 +214,26 @@ PRECISION_LABELS = {
 class EditorModels:
   """Own the only resident pipeline. Selection runs at startup or inside the edit slot."""
 
-  default: str = "nf4"
+  default: str = "fp8"
   weights: str | None = None
   config: Ideogram4_6PipelineConfig = field(default_factory=Ideogram4_6PipelineConfig)
   resident: Ideogram4_6Pipeline | None = field(default=None, init=False)
   precision: str | None = field(default=None, init=False)
 
   def resolve(self, kind: str) -> Path:
-    minimum_major = {"nf4": 8, "fp8": 9}.get(kind)
-    if minimum_major is not None and not (
+    if kind == "fp8" and not (
       torch.version.cuda is not None
       and torch.cuda.is_available()
-      and torch.cuda.get_device_capability()[0] >= minimum_major
+      and torch.cuda.get_device_capability()[0] >= 9
     ):
       raise ValueError(
-        f"{kind.upper()} needs an NVIDIA CUDA device with compute capability "
-        f"{minimum_major}.0 or newer. Choose another precision."
+        "FP8 needs an NVIDIA CUDA device with compute capability "
+        "9.0 or newer. Choose another precision."
       )
     override = self.weights if kind == self.default else None
+    if kind in NATIVE_PROFILES:
+      require_native_support(kind)
+      return CHECKPOINTS["bf16"].resolve(override)
     return CHECKPOINTS[kind].resolve(override)
 
   def choices(self) -> dict[str, dict[str, str | bool]]:
@@ -269,8 +267,8 @@ class EditorModels:
         raise ValueError(
           "No eligible checkpoint FP8 denoiser weights found for W8A8 compute."
         )
-    elif precision == "nf4":
-      fuse_nf4_blocks(pipe.conditional_transformer)
+    elif precision in NATIVE_PROFILES:
+      enable_native_blocks(pipe.conditional_transformer, precision)
     self.resident = pipe
     self.precision = precision
     return pipe
@@ -450,6 +448,7 @@ def create_app(
             width=result.width,
             height=result.height,
             seed=seed,
+            precision=precision,
           )
       except InterruptedError:
         pass
@@ -499,8 +498,8 @@ def main() -> None:
   parser.add_argument(
     "--precision",
     choices=PRECISION_LABELS,
-    default="nf4",
-    help="Default edit profile (default: nf4).",
+    default=EditorModels.default,
+    help="Default edit profile (default: %(default)s).",
   )
   parser.add_argument(
     "--weights",

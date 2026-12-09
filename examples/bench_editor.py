@@ -15,11 +15,17 @@ def main() -> None:
   parser.add_argument("image", type=Path)
   parser.add_argument("prompt")
   parser.add_argument("--url", default="http://127.0.0.1:7860")
+  parser.add_argument(
+    "--precision", help="Denoiser profile (omit to use the server default)"
+  )
   parser.add_argument("--seed", type=int, default=42)
   parser.add_argument("--runs", type=int, default=1)
   args = parser.parse_args()
   if args.runs < 1:
     parser.error("--runs must be positive")
+  data = {"prompt": args.prompt, "seed": str(args.seed)}
+  if args.precision:
+    data["precision"] = args.precision
   with requests.Session() as session:
     session.trust_env = False
     for run in range(1, args.runs + 1):
@@ -29,7 +35,7 @@ def main() -> None:
         with session.post(
           args.url.rstrip("/") + "/api/edit",
           headers={"X-Editor-Request": "1"},
-          data={"prompt": args.prompt, "seed": str(args.seed)},
+          data=data,
           files={"image": (args.image.name, source)},
           stream=True,
           timeout=(5, 300),
@@ -51,6 +57,7 @@ def main() -> None:
                   {
                     "run": run,
                     "seed": record["seed"],
+                    "precision": record.get("precision", args.precision),
                     "size": [record["width"], record["height"]],
                     "preview_s": previews,
                     "final_s": elapsed,

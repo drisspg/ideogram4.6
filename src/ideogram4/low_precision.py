@@ -7,6 +7,7 @@ an additional dense copy of the entire transformer on the device.
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import NamedTuple
 
 import bitsandbytes as bnb
 import torch
@@ -38,10 +39,9 @@ TORCHAO_MODES = (
 
 
 def _nvfp4_scale(x: torch.Tensor) -> torch.Tensor:
-  from torchao.prototype.mx_formats.nvfp4_tensor import per_tensor_amax_to_scale
-
   low, high = x.aminmax()
-  scale = per_tensor_amax_to_scale(torch.maximum(-low, high))
+  # One global scale spans the product of the E4M3 and E2M1 maxima.
+  scale = torch.maximum(-low, high).float() / (448 * 6)
   # Keep 1 / (tensor_scale * block_scale) finite even for an all-zero tensor.
   return scale.clamp_min_(
     torch.finfo(torch.float32).tiny / torch.finfo(torch.float8_e4m3fn).tiny
@@ -250,6 +250,162 @@ class _PackedNF4Projection(nn.Module):
     )
 
 
+_BLOCK_PROJECTIONS = (
+  "attention.qkv",
+  "attention.o",
+  "feed_forward.w1",
+  "feed_forward.w2",
+  "feed_forward.w3",
+)
+
+_NativeOperand = tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]
+_NativePack = Callable[[torch.Tensor], _NativeOperand]
+
+
+class _NativeActivation(NamedTuple):
+  source: torch.Tensor
+  packed: _NativeOperand | None
+
+
+def _native_packer(mode: str) -> _NativePack:
+  if mode not in ("nvfp4", "mxfp8"):
+    raise ValueError(f"Unknown native block format: {mode}")
+  try:
+    from ideogram4.native_quant import quantize_mxfp8, quantize_nvfp4
+  except (ImportError, OSError) as error:
+    raise ValueError(
+      f"{mode} requires Triton for block quantization: {error}"
+    ) from error
+
+  if not torch._C._dispatch_has_kernel_for_dispatch_key("aten::_scaled_mm", "CUDA"):
+    raise ValueError(f"{mode} requires a CUDA build of PyTorch with native scaled_mm")
+
+  def pack(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    if mode == "nvfp4":
+      tensor_scale = _nvfp4_scale(x)
+      qdata, scales = quantize_nvfp4(x, tensor_scale)
+      return qdata, scales, tensor_scale
+    qdata, scales = quantize_mxfp8(x)
+    return qdata, scales, None
+
+  return pack
+
+
+def _require_native_device(mode: str, device: torch.device) -> None:
+  if (
+    device.type != "cuda"
+    or torch.version.cuda is None
+    or not torch.cuda.is_available()
+    or torch.cuda.get_device_capability(device) != (12, 1)
+  ):
+    raise ValueError(f"{mode} requires NVIDIA CUDA SM121 on {device}")
+  if tuple(map(int, torch.version.cuda.split(".")[:2])) < (12, 8):
+    raise ValueError(f"{mode} requires CUDA 12.8 or newer for block-scaled GEMM")
+
+
+def require_native_support(mode: str) -> None:
+  """Check native block support on the current CUDA device without running a kernel."""
+  _require_native_device(mode, torch.device("cuda"))
+  _native_packer(mode)
+
+
+class _NativeBlockLinear(nn.Module):
+  qdata: torch.Tensor
+  block_scales: torch.Tensor
+  tensor_scale: torch.Tensor | None
+
+  def __init__(self, layer: nn.Linear, pack: _NativePack) -> None:
+    super().__init__()
+    self.in_features = layer.in_features
+    self.out_features = layer.out_features
+    self._pack = pack
+    qdata, block_scales, tensor_scale = pack(layer.weight)
+    self.register_buffer("qdata", qdata)
+    self.register_buffer("block_scales", block_scales)
+    self.register_buffer("tensor_scale", tensor_scale)
+    self.train(layer.training)
+
+  def _validate_input(self, x: torch.Tensor) -> None:
+    if x.dtype != torch.bfloat16 or x.device != self.qdata.device:
+      raise ValueError(f"Expected BF16 activation on {self.qdata.device}")
+    if x.shape[-1] != self.in_features:
+      raise ValueError(f"Expected {self.in_features} input features, got {x.shape[-1]}")
+
+  def pack_input(self, x: torch.Tensor) -> _NativeActivation:
+    self._validate_input(x)
+    packed = (
+      self._pack(x.reshape(-1, self.in_features).contiguous()) if x.numel() else None
+    )
+    return _NativeActivation(x, packed)
+
+  def forward(self, x: torch.Tensor | _NativeActivation) -> torch.Tensor:
+    if isinstance(x, _NativeActivation):
+      activation = x
+      self._validate_input(activation.source)
+    else:
+      activation = self.pack_input(x)
+    output_shape = (*activation.source.shape[:-1], self.out_features)
+    if activation.packed is None:
+      return activation.source.new_empty(output_shape)
+    qdata, block_scales, tensor_scale = activation.packed
+    # Typed packed operands and swizzled scales select block-scaled GEMM directly;
+    # torchao's tensor subclasses also have emulated/weight-only dispatch paths.
+    result = torch._scaled_mm(
+      qdata, self.qdata.t(), block_scales, self.block_scales, out_dtype=torch.bfloat16
+    )
+    if tensor_scale is not None:
+      from ideogram4.native_quant import rescale_nvfp4_
+
+      assert self.tensor_scale is not None
+      rescale_nvfp4_(result, tensor_scale, self.tensor_scale)
+    return result.reshape(output_shape)
+
+
+@torch.no_grad()
+def enable_native_blocks(model: Ideogram4_6Transformer, mode: str) -> None:
+  """Replace the five BF16 attention/MLP projections per block with native W4A4/W8A8."""
+  if not model.layers:
+    raise ValueError("No denoiser blocks to convert")
+  names = [
+    f"layers.{i}.{projection}"
+    for i in range(len(model.layers))
+    for projection in _BLOCK_PROJECTIONS
+  ]
+  devices: set[torch.device] = set()
+  for name in names:
+    layer = model.get_submodule(name)
+    if (
+      type(layer) is not nn.Linear
+      or type(layer.weight) is not nn.Parameter
+      or layer.weight.dtype != torch.bfloat16
+      or layer.bias is not None
+      or layer.weight.shape != (layer.out_features, layer.in_features)
+      or not layer.weight.is_contiguous()
+    ):
+      raise ValueError(
+        f"{name}: expected a dense, bias-free BF16 checkpoint projection"
+      )
+    if layer.in_features % 32 or layer.out_features % 16:
+      raise ValueError(
+        f"{name}: native block GEMM requires K % 32 == 0 and N % 16 == 0"
+      )
+    devices.add(layer.weight.device)
+  for device in devices:
+    _require_native_device(mode, device)
+  pack = _native_packer(mode)
+  # Preflight all sources but retain only their paths. Each replacement releases
+  # its dense weight before the next projection is packed.
+  for name in names:
+    layer = model.get_submodule(name)
+    assert isinstance(layer, nn.Linear)
+    model.set_submodule(name, _NativeBlockLinear(layer, pack))
+  for block in model.layers:
+    assert isinstance(block, Ideogram4_6TransformerBlock)
+    mlp = block.feed_forward
+    assert isinstance(mlp.w1, _NativeBlockLinear)
+    mlp.prepare_up_input = mlp.w1.pack_input
+
+
 @torch.no_grad()
 def fuse_nf4_blocks(model: Ideogram4_6Transformer) -> None:
   """Keep checkpoint NF4 codes packed and decode tiles inside each block GEMM."""
@@ -257,13 +413,7 @@ def fuse_nf4_blocks(model: Ideogram4_6Transformer) -> None:
     raise ValueError("No NF4 attention or MLP weights found in the denoiser")
   for i, block in enumerate(model.layers):
     assert isinstance(block, Ideogram4_6TransformerBlock)
-    for name in (
-      "attention.qkv",
-      "attention.o",
-      "feed_forward.w1",
-      "feed_forward.w2",
-      "feed_forward.w3",
-    ):
+    for name in _BLOCK_PROJECTIONS:
       layer = block.get_submodule(name)
       if not isinstance(layer, bnb.nn.Linear4bit):
         raise ValueError(f"Expected packed NF4 weights at layers.{i}.{name}")

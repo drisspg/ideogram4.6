@@ -51,9 +51,12 @@ remote download.
 
 | Selection | Official weights | Denoiser computation |
 | --- | --- | --- |
-| NF4 | NF4 | Attention and MLP projection weights stay packed in 4 bits. The matrix multiply decodes each weight tile on-chip and uses BF16 activations; it does not store a full BF16 weight matrix. |
-| FP8 | FP8 | Use the checkpoint's FP8 weights and row scales; dynamically scale activations to FP8 for supported denoiser projections. |
+| FP8 (default) | FP8 | Use the checkpoint's E4M3 weights and row scales. Dynamically quantize inputs to E4M3 and run FP8 × FP8 GEMMs on the quantized denoiser projections. |
+| NVFP4 | BF16 | Quantize the attention and MLP weights to packed E2M1 once at load. Dynamically quantize inputs to the same 4-bit format with a scale per 16 values. Both operands go into native block-scaled matmul. |
+| MXFP8 | BF16 | Quantize the same weights once, and inputs at each forward, to E4M3 with a shared power-of-two scale per 32 values. Both operands go into native block-scaled matmul. |
 | BF16 | BF16 | BF16 weights and activations, without quantization of these projections. |
+
+The released NF4 checkpoint uses a lookup table, not NVIDIA FP4. It is not an editor mode. NVFP4 here is a local conversion of the official BF16 denoiser, not a published NVIDIA-format checkpoint. Both block formats use a Triton packer that writes quantized values and hardware-layout scales together, followed by a PyTorch native block-scaled matrix multiply.
 
 Text encoding, attention softmax, normalization, VAE, and sampling are not
 uniformly low precision. To see how the precision choice affects an edit, keep
@@ -87,7 +90,7 @@ python examples/bench_editor.py photo.png 'Turn the jacket red' --url http://SPA
 
 Each JSON line reports seconds from submission to each preview and the final
 PNG, plus its SHA-256 for repeat comparisons. This includes HTTP and image
-encoding but not browser rendering. The first edit at a new size can be colder.
+encoding but not browser rendering. Pass `--precision nvfp4` or `--precision mxfp8` to measure one of the native block formats on Spark. The first edit after a switch includes loading and packing from BF16; repeat before comparing warm latency.
 
 ## Isolated NF4 projection benchmark
 

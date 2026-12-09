@@ -68,18 +68,55 @@ def _resolve_weights_file(repo_or_path: str, filename: str) -> str:
   return hf_hub_download(repo_id=repo_or_path, filename=filename)
 
 
+def _is_gb10(device: torch.device) -> bool:
+  if device.type != "cuda":
+    return False
+  if device.index is None:
+    device = torch.device("cuda", torch.cuda.current_device())
+  props = torch.cuda.get_device_properties(device)
+  return (props.major, props.minor) == (12, 1) and "GB10" in props.name.split()
+
+
 def _load_safetensors_state_dict(
   path: str, device: torch.device
 ) -> dict[str, torch.Tensor]:
   state_dict = load_file(path)
-  if device.type == "cuda":
-    if device.index is None:
-      device = torch.device("cuda", torch.cuda.current_device())
-    props = torch.cuda.get_device_properties(device)
-    if (props.major, props.minor) == (12, 1) and "GB10" in props.name.split():
-      # CUDA transfers from disk-backed mmap storage can be very slow on Spark.
-      return {name: tensor.clone() for name, tensor in state_dict.items()}
+  if _is_gb10(device):
+    # CUDA transfers from disk-backed mmap storage can be very slow on Spark.
+    return {name: tensor.clone() for name, tensor in state_dict.items()}
   return state_dict
+
+
+def _empty_text_encoder(repo_id: str, subfolder: str) -> torch.nn.Module:
+  config = AutoConfig.from_pretrained(
+    repo_id, subfolder=subfolder, trust_remote_code=True
+  )
+  # Non-persistent rotary buffers are absent from the checkpoint. Construct them
+  # on CPU at native precision while keeping all parameters on meta.
+  with init_empty_weights(include_buffers=False):
+    return AutoModel.from_config(config, trust_remote_code=True)
+
+
+def _load_local_bf16_text_encoder(
+  repo_id: str, subfolder: str, device: torch.device
+) -> torch.nn.Module | None:
+  """Stage the official single-file BF16 layout, deferring other layouts to HF."""
+  filename = os.path.join(repo_id, subfolder, "model.safetensors")
+  if not os.path.isfile(filename):
+    return None
+  state = load_file(filename)
+  model = _empty_text_encoder(repo_id, subfolder)
+  expected = model.state_dict()
+  if state.keys() != expected.keys() or any(
+    value.dtype != torch.bfloat16 or value.shape != expected[key].shape
+    for key, value in state.items()
+  ):
+    return None
+  for key, mapped in state.items():
+    # Stage one parameter at a time rather than keeping a second dense encoder.
+    state[key] = mapped.clone().to(device)
+  model.load_state_dict(state, assign=True)
+  return model.to(device).eval()
 
 
 def _load_quantized_text_encoder(
@@ -91,15 +128,9 @@ def _load_quantized_text_encoder(
   bnb_config: BitsAndBytesConfig | None = None,
 ):
   """Assign prequantized weights without initializing a full dense Qwen model."""
-  config = AutoConfig.from_pretrained(
-    repo_id, subfolder=text_encoder_subfolder, trust_remote_code=True
-  )
   index = _posix_join(text_encoder_subfolder, "model.safetensors.index.json")
   state_dict = _load_indexed_or_single_state_dict(repo_id, index, device)
-  # Qwen's non-persistent rotary tables are absent from the checkpoint. Let
-  # Transformers compute them from its text and vision configs on CPU.
-  with init_empty_weights(include_buffers=False):
-    model = AutoModel.from_config(config, trust_remote_code=True)
+  model = _empty_text_encoder(repo_id, text_encoder_subfolder)
   with torch.device("meta"):
     if bnb_config is None:
       swap_linears_to_fp8(model, state_dict, compute_dtype=dtype)
@@ -115,7 +146,7 @@ def _load_quantized_text_encoder(
     load_fp8_state_dict(model, state_dict, device=device, dtype=dtype, assign=True)
   else:
     load_bnb4bit_state_dict(model, state_dict, device=device, dtype=dtype)
-    model.is_loaded_in_4bit = True
+    setattr(model, "is_loaded_in_4bit", True)
   model.eval()
   return model
 
@@ -134,8 +165,8 @@ def _load_qwen3_vl(
   and the model at ``text_encoder/`` within the same repo as the transformer weights, so
   there is no need to fetch them from a separate upstream repo.
 
-  FP8 and headless Qwen3VLModel bitsandbytes 4-bit checkpoints use direct
-  assignment. Transformers handles other layouts, including dropping the LM head
+  FP8, headless bitsandbytes 4-bit, and local headless BF16 (GB10) checkpoints
+  use direct assignment. Transformers handles other layouts, including dropping the LM head
   and removing the model prefix from generative checkpoints.
   """
   tokenizer_kwargs = {"subfolder": tokenizer_subfolder} if tokenizer_subfolder else {}
@@ -151,12 +182,14 @@ def _load_qwen3_vl(
   with open(cfg_path) as f:
     cfg_data = json.load(f)
   quant_config = cfg_data.get("quantization_config")
+  is_headless_qwen = cfg_data.get("model_type") == "qwen3_vl" and cfg_data.get(
+    "architectures"
+  ) == ["Qwen3VLModel"]
   is_bnb4 = (
     isinstance(quant_config, dict)
     and quant_config.get("quant_method") == "bitsandbytes"
     and (quant_config.get("load_in_4bit") or quant_config.get("_load_in_4bit"))
-    and cfg_data.get("model_type") == "qwen3_vl"
-    and cfg_data.get("architectures") == ["Qwen3VLModel"]
+    and is_headless_qwen
   )
   is_fp8 = bool(cfg_data.get(FP8_TEXT_ENCODER_CONFIG_FLAG, False))
 
@@ -178,6 +211,19 @@ def _load_qwen3_vl(
     )
     model.eval()
   else:
+    if (
+      is_headless_qwen
+      and cfg_data.get("dtype") == "bfloat16"
+      and not cfg_data.get("auto_map")
+      and dtype == torch.bfloat16
+      and os.path.isdir(repo_id)
+      and _is_gb10(device)
+    ):
+      model = _load_local_bf16_text_encoder(
+        repo_id, text_encoder_subfolder or "", device
+      )
+      if model is not None:
+        return tokenizer, model
     model = AutoModel.from_pretrained(
       repo_id, torch_dtype=dtype, trust_remote_code=True, **model_kwargs
     )

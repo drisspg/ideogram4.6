@@ -80,6 +80,38 @@ def qwen_config(tmp_path: Path) -> Qwen3VLConfig:
   )
 
 
+def test_local_dense_bf16_qwen_matches_hf_without_mmap_transfer(
+  tmp_path: Path, qwen_config: Qwen3VLConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  directory = tmp_path / "text_encoder"
+  Qwen3VLModel(qwen_config).bfloat16().save_pretrained(directory)
+  reference = Qwen3VLModel.from_pretrained(directory, dtype=torch.bfloat16).eval()
+  monkeypatch.setattr("ideogram4.pipeline_ideogram4_6._is_gb10", lambda _: True)
+  monkeypatch.setattr(
+    "ideogram4.pipeline_ideogram4_6.AutoModel.from_pretrained",
+    lambda *args, **kwargs: pytest.fail("unexpected HF mmap transfer"),
+  )
+  _, actual = _load_qwen3_vl(
+    str(tmp_path),
+    torch.device("cpu"),
+    torch.bfloat16,
+    tokenizer_subfolder="tokenizer",
+    text_encoder_subfolder="text_encoder",
+  )
+  for key, expected in reference.named_buffers():
+    torch.testing.assert_close(actual.get_buffer(key), expected, atol=0, rtol=0)
+  for key, expected in reference.named_parameters():
+    torch.testing.assert_close(actual.get_parameter(key), expected, atol=0, rtol=0)
+  with torch.no_grad():
+    ids = torch.tensor([[1, 2, 3, 4]])
+    torch.testing.assert_close(
+      actual(input_ids=ids).last_hidden_state,
+      reference(input_ids=ids).last_hidden_state,
+      atol=0,
+      rtol=0,
+    )
+
+
 @pytest.mark.parametrize("mode", ["nf4", "nf4-default", "fp8"])
 def test_load_local_quantized_qwen(
   tmp_path: Path, qwen_config: Qwen3VLConfig, mode: str

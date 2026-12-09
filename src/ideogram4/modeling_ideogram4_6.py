@@ -188,11 +188,16 @@ class Ideogram4_6MLP(nn.Module):
     self.w2 = nn.Linear(hidden_dim, dim, bias=False)
     self.w3 = nn.Linear(dim, hidden_dim, bias=False)
     self.silu_mul: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None
+    self.prepare_up_input: Callable[[torch.Tensor], object] | None = None
+
+  def _gated_up(self, x: torch.Tensor) -> torch.Tensor:
+    up_input = self.prepare_up_input(x) if self.prepare_up_input is not None else x
+    if self.silu_mul is None:
+      return F.silu(self.w1(up_input)) * self.w3(up_input)
+    return self.silu_mul(self.w1(up_input), self.w3(up_input))
 
   def forward(self, x: torch.Tensor) -> torch.Tensor:
-    if self.silu_mul is None:
-      return self.w2(F.silu(self.w1(x)) * self.w3(x))
-    return self.w2(self.silu_mul(self.w1(x), self.w3(x)))
+    return self.w2(self._gated_up(x))
 
 
 class Ideogram4_6TransformerBlock(nn.Module):
