@@ -1,0 +1,238 @@
+"""Optional inference engines for the denoiser, not the shared magic-prompt encoder.
+
+Materialize weight-only FP8 one Linear at a time so conversion doesn't require
+an additional dense copy of the entire transformer on the device.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from functools import partial
+
+import bitsandbytes as bnb
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+from ideogram4.quantized_loading import Fp8Linear
+
+TORCHAO_MODES = (
+  "bf16",
+  "fp8",
+  "fp8_row",
+  "fp8_row_mlp",
+  "mxfp8",
+  "mxfp8_floor",
+  "mxfp8_even",
+  "mxfp8_ceil",
+  "mxfp8_mlp",
+  "mxfp8_mlp_padded",
+  "nvfp4",
+  "nvfp4_mlp",
+  "nvfp4_mlp_up",
+  "nvfp4_mlp_down",
+)
+
+
+def _linear_quantizer(engine: str) -> Callable[[nn.Module], None]:
+  if engine == "nvfp4":
+    from torchao.prototype.mx_formats.nvfp4_tensor import (
+      NVFP4Tensor,
+      QuantizeTensorToNVFP4Kwargs,
+      per_tensor_amax_to_scale,
+    )
+    from torchao.utils import is_sm_at_least_100
+
+    if not is_sm_at_least_100():
+      raise ValueError("nvfp4 requires CUDA compute capability >= 10.0")
+    # The fused activation cast needs a separately built MSLK extension.
+    act_kwargs = QuantizeTensorToNVFP4Kwargs(
+      use_dynamic_per_tensor_scale=True,
+      use_triton_kernel=False,
+      is_swizzled_scales=True,
+    )
+
+    def quantize_nvfp4(layer: nn.Module) -> None:
+      assert isinstance(layer, nn.Linear)
+      low, high = layer.weight.aminmax()
+      scale = per_tensor_amax_to_scale(torch.maximum(-low, high))
+      # The weight multiplier is 1 / (tensor_scale * block_scale).
+      # Bound it even for an all-zero weight with minimum FP8 block scales.
+      scale.clamp_min_(
+        torch.finfo(torch.float32).tiny / torch.finfo(torch.float8_e4m3fn).tiny
+      )
+      weight = NVFP4Tensor.to_nvfp4(
+        layer.weight,
+        per_tensor_scale=scale,
+        is_swizzled_scales=True,
+        act_quant_kwargs=act_kwargs,
+      )
+      layer.weight = nn.Parameter(weight, requires_grad=False)
+
+    return quantize_nvfp4
+  if engine.startswith("mxfp8"):
+    from torchao.prototype.mx_formats import MXDynamicActivationMXWeightConfig
+    from torchao.prototype.mx_formats.config import ScaleCalculationMode
+    from torchao.quantization import quantize_
+
+    rounding = engine.removeprefix("mxfp8").lstrip("_") or "rceil"
+    config = MXDynamicActivationMXWeightConfig(
+      scaling_mode=ScaleCalculationMode(rounding)
+    )
+    return partial(quantize_, config=config)
+
+  from torchao.float8.inference import Float8MMConfig
+  from torchao.quantization import PerRow, PerTensor
+  from torchao.quantization.quantize_.common.kernel_preference import KernelPreference
+  from torchao.quantization.quantize_.workflows import (
+    Float8Tensor,
+    QuantizeTensorToFloat8Kwargs,
+  )
+  from torchao.quantization.utils import recommended_inductor_config_setter
+  from torchao.utils import is_sm_at_least_89, is_sm_at_least_90
+
+  rowwise = engine == "fp8_row"
+  if not (is_sm_at_least_90() if rowwise else is_sm_at_least_89()):
+    raise ValueError(
+      f"{engine} requires CUDA compute capability >= {'9.0' if rowwise else '8.9'}"
+    )
+  recommended_inductor_config_setter()
+  # torchao 0.17's module config only bounds the activation amax. Use the
+  # tensor API to keep the reciprocal finite for zero weights as well.
+  granularity = PerRow() if rowwise else PerTensor()
+  lb = torch.finfo(torch.float32).tiny * torch.finfo(torch.float8_e4m3fn).max
+  act_kwargs = QuantizeTensorToFloat8Kwargs(
+    granularity=granularity, hp_value_lb=lb, kernel_preference=KernelPreference.TORCH
+  )
+
+  def quantize_float8(layer: nn.Module) -> None:
+    assert isinstance(layer, nn.Linear)
+    weight = Float8Tensor.from_hp(
+      layer.weight,
+      granularity=granularity,
+      hp_value_lb=lb,
+      kernel_preference=KernelPreference.TORCH,
+      act_quant_kwargs=act_kwargs,
+      mm_config=Float8MMConfig(use_fast_accum=True),
+    )
+    layer.weight = nn.Parameter(weight, requires_grad=False)
+
+  return quantize_float8
+
+
+def _eligible(linear: nn.Linear, name: str, engine: str, scope: str) -> bool:
+  if scope:
+    if ".feed_forward." not in name:
+      return False
+    if scope == "_mlp_up" and not name.endswith((".w1", ".w3")):
+      return False
+    if scope == "_mlp_down" and not name.endswith(".w2"):
+      return False
+  if "embed" in name:
+    return False
+  # With no references this projection's input is all zero. NVFP4's
+  # dynamic per-tensor scale would be zero and its block scales become NaN.
+  if engine == "nvfp4" and name == "ref_latent_proj":
+    return False
+  n, k = linear.out_features, linear.in_features
+  block = 32 if engine.startswith("mxfp8") else 16
+  return k % block == 0 and n % 16 == 0 and n > 64 and max(n, k) > 1024
+
+
+def _materialize(layer: Fp8Linear) -> nn.Linear:
+  dtype = layer.compute_dtype
+  dense = nn.Linear(
+    layer.in_features,
+    layer.out_features,
+    bias=layer.bias is not None,
+    device="meta",
+    dtype=dtype,
+  )
+  dense.weight = nn.Parameter(
+    layer.weight.to(dtype).mul_(layer.weight_scale.to(dtype)[:, None]),
+    requires_grad=False,
+  )
+  if layer.bias is not None:
+    dense.bias = nn.Parameter(layer.bias.to(dtype), requires_grad=False)
+  return dense
+
+
+class AdaptiveOutputPaddedLinear(nn.Module):
+  """Use the 4.0 Spark padded GEMM shape for short sequences only."""
+
+  def __init__(self, linear: nn.Linear, padded_out: int, token_threshold: int = 6144):
+    super().__init__()
+    self.linear = linear
+    self.token_threshold = token_threshold
+    self.padded = nn.Linear(
+      linear.in_features,
+      padded_out,
+      bias=linear.bias is not None,
+      device="meta",
+      dtype=linear.weight.dtype,
+    )
+    padding = padded_out - linear.out_features
+    self.padded.weight = nn.Parameter(
+      F.pad(linear.weight, (0, 0, 0, padding)), requires_grad=False
+    )
+    if linear.bias is not None:
+      self.padded.bias = nn.Parameter(
+        F.pad(linear.bias, (0, padding)), requires_grad=False
+      )
+
+  def forward(self, x: torch.Tensor) -> torch.Tensor:
+    if x.shape[-2] <= self.token_threshold:
+      return self.padded(x)[..., : self.linear.out_features]
+    return self.linear(x)
+
+
+@torch.no_grad()
+def configure_transformer_precision(
+  model: nn.Module, mode: str, *, dtype: torch.dtype
+) -> None:
+  """Convert a BF16 or weight-only FP8 transformer in place before inference."""
+  if mode not in TORCHAO_MODES:
+    raise ValueError(f"Unknown torchao Linear mode: {mode}")
+  if dtype != torch.bfloat16:
+    raise ValueError(f"{mode} requires dtype=torch.bfloat16")
+  if any(isinstance(layer, bnb.nn.Linear4bit) for layer in model.modules()):
+    raise ValueError(
+      f"{mode} cannot consume NF4 weights; use a BF16 or weight-only FP8 checkpoint"
+    )
+  engine, separator, suffix = mode.partition("_mlp")
+  if mode != "bf16":
+    try:
+      quantize_linear = _linear_quantizer(engine)
+    except ImportError as error:
+      raise RuntimeError(
+        f"{mode} requires a compatible torchao installation (tested API: 0.17.0)"
+      ) from error
+
+  # Keep names rather than module references: release each replaced FP8 weight
+  # before allocating the next layer's dense and requantized weights.
+  names = [
+    name
+    for name, layer in model.named_modules()
+    if isinstance(layer, (Fp8Linear, nn.Linear))
+  ]
+  converted = 0
+  for name in names:
+    layer = model.get_submodule(name)
+    if isinstance(layer, Fp8Linear):
+      layer = _materialize(layer)
+      model.set_submodule(name, layer)
+    assert isinstance(layer, nn.Linear)
+    if mode == "bf16" or not _eligible(layer, name, engine, separator + suffix):
+      continue
+    target: nn.Module = layer
+    if (
+      mode == "mxfp8_mlp_padded"
+      and name.endswith((".w1", ".w3"))
+      and layer.out_features == 12288
+    ):
+      target = AdaptiveOutputPaddedLinear(layer, 14336)
+      model.set_submodule(name, target)
+    quantize_linear(target)
+    converted += 1
+  if mode != "bf16" and not converted:
+    raise ValueError(f"{mode} found no eligible transformer Linear layers")

@@ -10,11 +10,12 @@ from posixpath import dirname as _posix_dirname, join as _posix_join
 from typing import Optional, Sequence
 
 import torch
+from accelerate import init_empty_weights
 from huggingface_hub import hf_hub_download
 from huggingface_hub.errors import EntryNotFoundError
 from PIL import Image
 from safetensors.torch import load_file
-from transformers import AutoConfig, AutoModel, AutoTokenizer
+from transformers import AutoConfig, AutoModel, AutoTokenizer, BitsAndBytesConfig
 from transformers.masking_utils import create_causal_mask
 
 from ideogram4.autoencoder import (
@@ -32,6 +33,7 @@ from ideogram4.constants import (
   QWEN3_VL_ACTIVATION_LAYERS,
 )
 from ideogram4.latent_norm import get_latent_norm
+from ideogram4.low_precision import configure_transformer_precision
 from ideogram4.modeling_ideogram4_6 import Ideogram4_6Config, Ideogram4_6Transformer
 from ideogram4.quantized_loading import (
   FP8_TEXT_ENCODER_CONFIG_FLAG,
@@ -66,49 +68,50 @@ def _resolve_weights_file(repo_or_path: str, filename: str) -> str:
   return hf_hub_download(repo_id=repo_or_path, filename=filename)
 
 
-def _load_subfolder_state_dict(
-  repo_id: str, subfolder: str, basename: str
+def _load_safetensors_state_dict(
+  path: str, device: torch.device
 ) -> dict[str, torch.Tensor]:
-  """Download a component's weights, whether sharded (index) or a single file.
-
-  ``basename`` is the safetensors stem (``model`` for transformers components,
-  ``diffusion_pytorch_model`` for diffusers ones).
-  """
-  prefix = f"{subfolder}/" if subfolder else ""
-  index_filename = f"{prefix}{basename}.safetensors.index.json"
-  try:
-    return _load_sharded_state_dict(repo_id, index_filename)
-  except _WEIGHTS_FILE_NOT_FOUND:
-    single_path = _resolve_weights_file(repo_id, f"{prefix}{basename}.safetensors")
-    return load_file(single_path)
+  state_dict = load_file(path)
+  if device.type == "cuda":
+    # CUDA transfers from disk-backed mmap storage can be very slow on Spark.
+    return {name: tensor.clone() for name, tensor in state_dict.items()}
+  return state_dict
 
 
-def _load_fp8_text_encoder(
+def _load_quantized_text_encoder(
   repo_id: str,
   device: torch.device,
   dtype: torch.dtype,
   *,
   text_encoder_subfolder: str,
+  bnb_config: BitsAndBytesConfig | None = None,
 ):
-  """Rebuild the text encoder from its config and load weight-only FP8 weights.
-
-  transformers' ``from_pretrained`` can't read our float8 layout, so we
-  instantiate the architecture with ``from_config`` (which also computes the
-  non-persistent buffers such as rotary caches), swap the quantized Linears, and
-  load the FP8 state dict with ``assign=True``.
-  """
+  """Assign prequantized weights without initializing a full dense Qwen model."""
   config = AutoConfig.from_pretrained(
     repo_id, subfolder=text_encoder_subfolder, trust_remote_code=True
   )
-  model = AutoModel.from_config(config, trust_remote_code=True)
-  state_dict = _load_subfolder_state_dict(repo_id, text_encoder_subfolder, "model")
-  swap_linears_to_fp8(model, state_dict, compute_dtype=dtype)
-  # assign=True so unquantized params take the loaded dtype and the computed
-  # rotary buffers (absent from the checkpoint) survive; tied weights, if any,
-  # surface as benign missing keys.
-  load_fp8_state_dict(
-    model, state_dict, device=device, dtype=dtype, assign=True, strict=False
-  )
+  index = _posix_join(text_encoder_subfolder, "model.safetensors.index.json")
+  state_dict = _load_indexed_or_single_state_dict(repo_id, index, device)
+  # Qwen's non-persistent rotary tables are absent from the checkpoint. Let
+  # Transformers compute them from its text and vision configs on CPU.
+  with init_empty_weights(include_buffers=False):
+    model = AutoModel.from_config(config, trust_remote_code=True)
+  with torch.device("meta"):
+    if bnb_config is None:
+      swap_linears_to_fp8(model, state_dict, compute_dtype=dtype)
+    else:
+      swap_linears_to_bnb4bit(
+        model,
+        state_dict,
+        compute_dtype=bnb_config.bnb_4bit_compute_dtype,
+        quant_type=bnb_config.bnb_4bit_quant_type,
+        compress_statistics=bnb_config.bnb_4bit_use_double_quant,
+      )
+  if bnb_config is None:
+    load_fp8_state_dict(model, state_dict, device=device, dtype=dtype, assign=True)
+  else:
+    load_bnb4bit_state_dict(model, state_dict, device=device, dtype=dtype)
+    model.is_loaded_in_4bit = True
   model.eval()
   return model
 
@@ -127,9 +130,9 @@ def _load_qwen3_vl(
   and the model at ``text_encoder/`` within the same repo as the transformer weights, so
   there is no need to fetch them from a separate upstream repo.
 
-  If the saved ``text_encoder/config.json`` carries a ``quantization_config`` (e.g.
-  a bitsandbytes 4-bit checkpoint), transformers handles the bnb placement via
-  ``device_map`` and we skip the explicit ``.to(device)`` move afterwards.
+  FP8 and headless Qwen3VLModel bitsandbytes 4-bit checkpoints use direct
+  assignment. Transformers handles other layouts, including dropping the LM head
+  and removing the model prefix from generative checkpoints.
   """
   tokenizer_kwargs = {"subfolder": tokenizer_subfolder} if tokenizer_subfolder else {}
   model_kwargs = {"subfolder": text_encoder_subfolder} if text_encoder_subfolder else {}
@@ -143,17 +146,25 @@ def _load_qwen3_vl(
   )
   with open(cfg_path) as f:
     cfg_data = json.load(f)
-  is_quantized = "quantization_config" in cfg_data
+  quant_config = cfg_data.get("quantization_config")
+  is_bnb4 = (
+    isinstance(quant_config, dict)
+    and quant_config.get("quant_method") == "bitsandbytes"
+    and (quant_config.get("load_in_4bit") or quant_config.get("_load_in_4bit"))
+    and cfg_data.get("model_type") == "qwen3_vl"
+    and cfg_data.get("architectures") == ["Qwen3VLModel"]
+  )
   is_fp8 = bool(cfg_data.get(FP8_TEXT_ENCODER_CONFIG_FLAG, False))
 
-  if is_fp8:
-    model = _load_fp8_text_encoder(
+  if is_fp8 or is_bnb4:
+    model = _load_quantized_text_encoder(
       repo_id,
       device,
       dtype,
       text_encoder_subfolder=text_encoder_subfolder or "",
+      bnb_config=None if is_fp8 else BitsAndBytesConfig.from_dict(quant_config),
     )
-  elif is_quantized:
+  elif quant_config is not None:
     model = AutoModel.from_pretrained(
       repo_id,
       torch_dtype=dtype,
@@ -220,26 +231,24 @@ def _build_transformer(
   dtype: torch.dtype,
 ) -> "Ideogram4_6Transformer":
   state_dict = _fuse_diffusers_attention_keys(state_dict)
-  model = Ideogram4_6Transformer(transformer_config)
-  rotary_inv_freq = model.rotary_emb.inv_freq.clone()
+  with init_empty_weights(include_buffers=False):
+    model = Ideogram4_6Transformer(transformer_config)
   if is_bnb4bit_state_dict(state_dict):
     if device.type != "cuda":
       raise ValueError(f"bnb 4-bit weights require a CUDA device, got device={device}")
-    swap_linears_to_bnb4bit(model, state_dict, compute_dtype=dtype)
+    with torch.device("meta"):
+      swap_linears_to_bnb4bit(model, state_dict, compute_dtype=dtype)
     load_bnb4bit_state_dict(model, state_dict, device=device, dtype=dtype)
   elif is_fp8_state_dict(state_dict):
-    # Weight-only FP8: cast the unquantized params to the compute dtype first,
-    # then swap in Fp8Linear layers (which keep their weights as float8).
-    model.to(dtype)
-    swap_linears_to_fp8(model, state_dict, compute_dtype=dtype)
-    load_fp8_state_dict(model, state_dict, device=device, dtype=dtype)
+    with torch.device("meta"):
+      swap_linears_to_fp8(model, state_dict, compute_dtype=dtype)
+    load_fp8_state_dict(model, state_dict, device=device, dtype=dtype, assign=True)
   else:
-    model.load_state_dict(state_dict)
+    # Preserve fp32 frequencies: image positions start at 65536.
+    rotary_inv_freq = model.rotary_emb.inv_freq
+    model.load_state_dict(state_dict, assign=True)
     model.to(device=device, dtype=dtype)
-  # Casting the model to bfloat16 also rounds the rotary frequency table, and
-  # image positions start at 65536, so their angles come out wrong. Put the
-  # float32 table back.
-  model.rotary_emb.inv_freq = rotary_inv_freq.to(device)
+    model.rotary_emb.inv_freq = rotary_inv_freq.to(device)
   model.eval()
   return model
 
@@ -253,17 +262,18 @@ def _load_autoencoder(weights_path: str, device: torch.device, dtype: torch.dtyp
   return ae
 
 
-def _load_sharded_state_dict(
-  repo_id: str, index_filename: str
+def _load_indexed_or_single_state_dict(
+  repo_id: str, index_filename: str, device: torch.device
 ) -> dict[str, torch.Tensor]:
-  """Download a sharded safetensors checkpoint and merge it into one state dict.
+  """Load shards relative to their index, or a single file if there is no index."""
+  try:
+    index_path = _resolve_weights_file(repo_id, index_filename)
+  except _WEIGHTS_FILE_NOT_FOUND:
+    filename = index_filename.removesuffix(".index.json")
+    return _load_safetensors_state_dict(
+      _resolve_weights_file(repo_id, filename), device
+    )
 
-  ``index_filename`` is the path of the safetensors index file inside the repo
-  (e.g. ``conditional_model/model.safetensors.index.json``). Shard filenames in
-  the index are interpreted relative to that index's directory, matching the
-  layout written by ``huggingface_hub.save_torch_state_dict``.
-  """
-  index_path = _resolve_weights_file(repo_id, index_filename)
   with open(index_path) as f:
     index = json.load(f)
   weight_map: dict[str, str] = index["weight_map"]
@@ -274,26 +284,8 @@ def _load_sharded_state_dict(
   for shard in shard_filenames:
     shard_repo_path = _posix_join(shard_dir, shard) if shard_dir else shard
     shard_path = _resolve_weights_file(repo_id, shard_repo_path)
-    state_dict.update(load_file(shard_path))
+    state_dict.update(_load_safetensors_state_dict(shard_path, device))
   return state_dict
-
-
-def _load_indexed_or_single_state_dict(
-  repo_id: str, index_filename: str
-) -> dict[str, torch.Tensor]:
-  """Load a component whether published as a sharded index or a single file.
-
-  Some repos publish each component as a single ``.safetensors`` file rather
-  than a sharded checkpoint with an ``.index.json``. Try the index first and
-  fall back to the single file (the index filename with ``.index.json``
-  dropped) when it isn't present.
-  """
-  try:
-    return _load_sharded_state_dict(repo_id, index_filename)
-  except _WEIGHTS_FILE_NOT_FOUND:
-    single_filename = index_filename.removesuffix(".index.json")
-    single_path = _resolve_weights_file(repo_id, single_filename)
-    return load_file(single_path)
 
 
 @dataclass
@@ -317,6 +309,9 @@ class Ideogram4_6PipelineConfig:
   max_image_side: int = 8192
   max_image_pixels: int = 4096 * 4096
   max_aspect_ratio: float = 6.0
+  torchao_quantization: str | None = None
+  compile_model: bool = False
+  compile_mode: str = "default"
 
 
 def _check_image_size(
@@ -467,7 +462,7 @@ class Ideogram4_6Pipeline:
     device = torch.device(device)
 
     conditional_state_dict = _load_indexed_or_single_state_dict(
-      config.weights_repo, config.conditional_index_filename
+      config.weights_repo, config.conditional_index_filename, device
     )
     autoencoder_weights = _resolve_weights_file(
       config.weights_repo, config.autoencoder_filename
@@ -477,6 +472,10 @@ class Ideogram4_6Pipeline:
       transformer_config, conditional_state_dict, device, dtype
     )
     del conditional_state_dict
+    if config.torchao_quantization is not None:
+      configure_transformer_precision(
+        conditional_transformer, config.torchao_quantization, dtype=dtype
+      )
 
     text_tokenizer, text_encoder = _load_qwen3_vl(
       config.weights_repo,
@@ -486,6 +485,9 @@ class Ideogram4_6Pipeline:
       text_encoder_subfolder=config.text_encoder_subfolder,
     )
     autoencoder = _load_autoencoder(autoencoder_weights, device, dtype)
+    if config.compile_model:
+      for module in (conditional_transformer, autoencoder.encoder, autoencoder.decoder):
+        module.compile(mode=config.compile_mode, dynamic=False)
 
     return cls(
       conditional_transformer=conditional_transformer,
@@ -891,7 +893,7 @@ class Ideogram4_6Pipeline:
     schedule = schedule or get_schedule_for_resolution(
       (height, width), known_mean=mu, std=std, alpha=alpha
     )
-    step_intervals = make_step_intervals(num_steps).to(self.device)
+    schedule_values = schedule(make_step_intervals(num_steps).to(self.device))
 
     inputs = self._build_inputs(
       prompts, per_prompt_references, height=height, width=width
@@ -927,9 +929,7 @@ class Ideogram4_6Pipeline:
     )
 
     for i in range(num_steps - 1, -1, -1):
-      t_val = float(schedule(step_intervals[i + 1].unsqueeze(0)).item())
-      s_val = float(schedule(step_intervals[i].unsqueeze(0)).item())
-      t = torch.full((batch_size,), t_val, dtype=torch.float32, device=self.device)
+      t = schedule_values[i + 1].expand(batch_size)
 
       packed_z = torch.cat([cond_z_padding, z], dim=1)
       out = self.conditional_transformer(
@@ -942,7 +942,7 @@ class Ideogram4_6Pipeline:
         indicator=inputs["indicator"],
       )
       v = out[:, cond_len:]
-      delta = s_val - t_val
+      delta = schedule_values[i] - schedule_values[i + 1]
       z = z + v * delta
 
     images = self._decode(z, grid_h=grid_h, grid_w=grid_w)  # type: ignore[arg-type]

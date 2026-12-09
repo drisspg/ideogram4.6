@@ -35,10 +35,13 @@ dependencies = [
   "opencv-python-headless",
 ]
 
+[project.optional-dependencies]
+torchao = ["torchao>=0.17,<0.18"]
+
 [tool.mypy]
 
 [[tool.mypy.overrides]]
-module = ["transformers.*", "huggingface_hub.*", "bitsandbytes.*", "requests.*", "accelerate.*", "peft.*"]
+module = ["transformers.*", "huggingface_hub.*", "bitsandbytes.*", "torchao.*", "requests.*", "accelerate.*", "peft.*"]
 ignore_missing_imports = true
 
 [tool.ruff]

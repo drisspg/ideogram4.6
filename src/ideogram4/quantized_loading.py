@@ -75,36 +75,38 @@ def load_bnb4bit_state_dict(
   device: torch.device,
   dtype: torch.dtype,
 ) -> None:
+  """Assign prequantized and ordinary tensors, including into meta parameters."""
+  stats_by_weight: dict[str, dict[str, torch.Tensor]] = {}
+  for key, tensor in state_dict.items():
+    if ".quant_state." in key:
+      weight_key = key.partition(".quant_state.")[0]
+    elif key.endswith(_BNB_SIBLING_SUFFIXES):
+      weight_key = key.rpartition(".")[0]
+    else:
+      continue
+    stats_by_weight.setdefault(weight_key, {})[key] = tensor
+
   consumed: set[str] = set()
-  for full_name, tensor in state_dict.items():
-    if ".quant_state." in full_name or full_name.endswith(_BNB_SIBLING_SUFFIXES):
+  for weight_key, stats in stats_by_weight.items():
+    parent = model.get_submodule(weight_key.rpartition(".")[0])
+    if not isinstance(parent, bnb.nn.Linear4bit):
       continue
-    parent_path, _, param_name = full_name.rpartition(".")
-    parent = model.get_submodule(parent_path) if parent_path else model
-    current = parent._parameters.get(param_name)
-    if not isinstance(current, bnb.nn.Params4bit):
-      continue
-    prefix = full_name + "."
-    quantized_stats = {k: v for k, v in state_dict.items() if k.startswith(prefix)}
-    # bnb's from_prequantized pops keys it consumes from the dict, so snapshot
-    # the names first.
-    consumed.add(full_name)
-    consumed.update(quantized_stats.keys())
-    parent._parameters[param_name] = bnb.nn.Params4bit.from_prequantized(
-      data=tensor,
-      quantized_stats=quantized_stats,
+    consumed.add(weight_key)
+    consumed.update(stats)  # from_prequantized consumes entries from stats.
+    parent.weight = bnb.nn.Params4bit.from_prequantized(
+      data=state_dict[weight_key],
+      quantized_stats=stats,
       requires_grad=False,
       device=device,
+      module=parent,
     )
 
-  remaining = {k: v for k, v in state_dict.items() if k not in consumed}
-  for k in list(remaining):
-    if remaining[k].is_floating_point():
-      remaining[k] = remaining[k].to(device=device, dtype=dtype)
-    else:
-      remaining[k] = remaining[k].to(device=device)
-
-  missing, unexpected = model.load_state_dict(remaining, strict=False)
+  remaining = {
+    key: tensor.to(device=device, dtype=dtype if tensor.is_floating_point() else None)
+    for key, tensor in state_dict.items()
+    if key not in consumed
+  }
+  missing, unexpected = model.load_state_dict(remaining, strict=False, assign=True)
   # Quantized weights are loaded via from_prequantized above, so they appear in
   # `missing` from load_state_dict's perspective — filter those out.
   real_missing = [m for m in missing if m not in consumed]
@@ -113,30 +115,13 @@ def load_bnb4bit_state_dict(
   if unexpected:
     raise RuntimeError(f"unexpected keys after quantized load: {unexpected[:10]}")
 
-  for p in model.parameters():
-    if isinstance(p, bnb.nn.Params4bit):
-      continue
-    if p.is_floating_point() and p.dtype != dtype:
-      p.data = p.data.to(dtype=dtype)
-    if p.device != device:
-      p.data = p.data.to(device=device)
-  for name, b in list(model.named_buffers()):
-    if b.is_floating_point() and b.dtype != dtype:
-      parent_path, _, leaf = name.rpartition(".")
-      parent = model.get_submodule(parent_path) if parent_path else model
-      parent.register_buffer(
-        leaf,
-        b.to(device=device, dtype=dtype),
-        persistent=leaf not in parent._non_persistent_buffers_set,
-      )
-    elif b.device != device:
-      parent_path, _, leaf = name.rpartition(".")
-      parent = model.get_submodule(parent_path) if parent_path else model
-      parent.register_buffer(
-        leaf,
-        b.to(device=device),
-        persistent=leaf not in parent._non_persistent_buffers_set,
-      )
+  # Non-persistent buffers (such as fp32 rotary frequencies) were computed by
+  # the constructor. Move them without casting or recursing through Params4bit.
+  for module in model.modules():
+    for name in module._non_persistent_buffers_set:
+      buffer = module._buffers.get(name)
+      if buffer is not None:
+        setattr(module, name, buffer.to(device))
 
 
 # ---------------------------------------------------------------------------

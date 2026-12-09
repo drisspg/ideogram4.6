@@ -26,6 +26,7 @@ from ideogram4 import (
   moderate_prompt,
   resolve_lora_dir,
 )
+from ideogram4.low_precision import TORCHAO_MODES
 
 DEFAULT_SAMPLER_PRESET = "V4_6_TURBO_12"
 
@@ -77,6 +78,21 @@ def main() -> None:
       "Weights source: a Hugging Face repo id or a local diffusers-layout "
       "directory (default: ideogram-ai/Ideogram-4.6-dev)."
     ),
+  )
+  parser.add_argument(
+    "--torchao-linear",
+    choices=TORCHAO_MODES,
+    help=(
+      "Convert only the denoiser's Linear layers (BF16 or weight-only FP8 source, not NF4). "
+      "bf16 materializes FP8 weights without torchao. Other modes require torchao and "
+      "compatible NVIDIA hardware: FP8 per-tensor/row, MXFP8 block-32 or NVFP4 block-16; "
+      "_mlp variants target feed-forward projections. Default: use checkpoint precision."
+    ),
+  )
+  parser.add_argument(
+    "--compile-model",
+    action="store_true",
+    help="Compile the denoiser and VAE encoder/decoder; first use of each shape pays compilation cost.",
   )
   parser.add_argument(
     "--reference-image",
@@ -229,7 +245,9 @@ def main() -> None:
 
   reference_images = [Image.open(path).convert("RGB") for path in args.reference_image]
 
-  config = Ideogram4_6PipelineConfig()
+  config = Ideogram4_6PipelineConfig(
+    torchao_quantization=args.torchao_linear, compile_model=args.compile_model
+  )
   if args.weights_repo:
     config.weights_repo = args.weights_repo
   # Checked before the slow steps (model load, magic prompt), which would otherwise

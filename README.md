@@ -100,6 +100,8 @@ less than US$1M in annual revenue. See [License](#license).
 
 ## Quick Start
 
+On NVIDIA DGX Spark, see [Spark setup, checkpoint-free benchmark, and inference examples](docs/spark.md).
+
 ### Install
 
 First install PyTorch and torchvision for your hardware (CUDA, ROCm, Apple
