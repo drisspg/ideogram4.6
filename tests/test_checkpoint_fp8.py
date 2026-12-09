@@ -2,7 +2,11 @@ import pytest
 import torch
 from torch import nn
 
-from ideogram4.checkpoint_fp8 import enable_checkpoint_fp8_compute
+from ideogram4.checkpoint_fp8 import (
+  enable_checkpoint_fp8_compute,
+  pack_rows,
+  pack_rows_eager,
+)
 from ideogram4.quantized_loading import Fp8Linear
 
 
@@ -28,6 +32,57 @@ def test_rejects_unsupported_checkpoint(k, n_scales, error):
   with pytest.raises(ValueError, match=error):
     enable_checkpoint_fp8_compute(model)
   assert model[0] is layer
+
+
+@pytest.mark.parametrize(
+  "device,k,strided,fused",
+  [
+    ("cpu", 128, False, False),
+    ("cuda", 4608, False, True),
+    ("cuda", 12288, False, True),
+    ("cuda", 53248, False, False),
+    ("cuda", 128, True, False),
+  ],
+)
+def test_packed_rows_match_checkpoint_arithmetic(
+  monkeypatch, device, k, strided, fused
+):
+  if device == "cuda" and (
+    torch.version.cuda is None
+    or not torch.cuda.is_available()
+    or torch.cuda.get_device_capability() != (12, 1)
+  ):
+    pytest.skip("fused activation packing needs NVIDIA SM121")
+  x = torch.randn(
+    (19, k * (2 if strided else 1)), generator=torch.Generator().manual_seed(46)
+  ).to(device, torch.bfloat16)
+  if strided:
+    x = x[:, ::2]
+  x[0] = 0
+  # Halfway between E4M3 codes; preserve round-to-nearest-even and signed zero.
+  x[1] = 0
+  x[1, :5] = x.new_tensor([448, 1.0625, 1.1875, -1.1875, -0.0])
+  # An FP32 multiply by 1/448 and a correctly rounded division differ at 3.
+  x[2].clamp_(-3, 3)
+  x[2, 0] = -3
+  x[3].fill_(torch.finfo(torch.bfloat16).tiny / 2)
+  x[4].fill_(torch.finfo(torch.bfloat16).max)
+  ref_q, ref_scale = pack_rows_eager(x)
+  if device == "cuda":
+    pytest.importorskip("triton")
+    excluded = "checkpoint_fp8.pack_rows_eager" if fused else "rowwise_fp8.pack_rows"
+    monkeypatch.setattr(
+      f"ideogram4.{excluded}", lambda _: pytest.fail(f"unexpected {excluded}")
+    )
+  q, scale = pack_rows(x)
+  assert q.shape == (32, k) and q.dtype == torch.float8_e4m3fn and q.is_contiguous()
+  torch.testing.assert_close(
+    q.view(torch.uint8), ref_q.view(torch.uint8), atol=0, rtol=0
+  )
+  torch.testing.assert_close(scale, ref_scale, atol=0, rtol=0)
+  assert q[1, :5].view(torch.uint8).tolist() == [126, 56, 58, 186, 128]
+  assert (scale[19:] == torch.finfo(torch.float32).tiny).all()
+  assert not q[19:].view(torch.uint8).any()
 
 
 @torch.inference_mode()

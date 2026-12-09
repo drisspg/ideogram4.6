@@ -1,0 +1,121 @@
+{
+  "steps": 12,
+  "cases": [
+    {
+      "name": "aurora",
+      "source": "Northan_lights_by_mizuno.webp",
+      "size": [
+        512,
+        288
+      ],
+      "seed": 732101,
+      "prompt": "Change the green northern lights to vivid purple. Keep the silhouetted trees and the landscape unchanged.",
+      "source_rgb_sha256": "b065a94cfd2ca176dcbe2f715db163f38d521791ad5c41333adb68400dc952fd"
+    },
+    {
+      "name": "portrait",
+      "source": "grace_hopper.jpg",
+      "size": [
+        320,
+        384
+      ],
+      "seed": 732102,
+      "prompt": "Convert this portrait into a black and white photograph. Preserve the person, uniform, insignia and framing.",
+      "source_rgb_sha256": "4affbece3e8946b84af370fdaa0fd72f893126a5a376563e3ede53dc14b61b1f"
+    },
+    {
+      "name": "terrier",
+      "source": "assets/demo/party_cleanup.webp",
+      "size": [
+        384,
+        320
+      ],
+      "seed": 732103,
+      "prompt": "Add a bright red bow tie around the dog's neck. Keep its face, the table and the background the same.",
+      "source_rgb_sha256": "7f090f83292abb8791685752c4775ff5164c24305a0cd28760840b38fc6f7683"
+    },
+    {
+      "name": "poster",
+      "source": "assets/demo/horse_colourways.webp",
+      "size": [
+        320,
+        400
+      ],
+      "seed": 732104,
+      "prompt": "Replace the large bottom headline with the words \"NIGHT PARADE\". Keep the horses, other lettering and poster layout.",
+      "source_rgb_sha256": "49ccc9db0183c8438967a1c06ef5ae5c79bbd90f28cf1296e4070a58e2819221"
+    },
+    {
+      "name": "jacket_campaign",
+      "source": "assets/demo/jacket_campaign.webp",
+      "size": [
+        512,
+        512
+      ],
+      "seed": 843201,
+      "prompt": "Turn the denim jacket into dark brown leather. Keep its shape, seams and the neutral background unchanged.",
+      "source_rgb_sha256": "d8b5ac023d16d576fe5f203fbc3563dfed022f7254e9b709aee78e351a4b2f8b"
+    },
+    {
+      "name": "citrus_recolors",
+      "source": "assets/demo/citrus_recolors.webp",
+      "size": [
+        512,
+        512
+      ],
+      "seed": 843202,
+      "prompt": "Give the woman round black sunglasses. Keep the fruit, her suit and the tiled room unchanged.",
+      "source_rgb_sha256": "93ce7cb39788426336cf7f5eef7af1ab088dcb5d36f44d7a423a4d3a6fd66c83"
+    },
+    {
+      "name": "balcony_puzzle_4x5",
+      "source": "assets/demo/balcony_puzzle_4x5.webp",
+      "size": [
+        384,
+        480
+      ],
+      "seed": 843203,
+      "prompt": "Add a potted lemon tree in a terracotta planter on the balcony. Keep the building, railings and view unchanged.",
+      "source_rgb_sha256": "26ad8b58eacd4ab6fc45949129f90d753162f870cc053b02c1a52e3016e5b9bf"
+    },
+    {
+      "name": "long_night",
+      "source": "assets/demo/long_night.webp",
+      "size": [
+        480,
+        384
+      ],
+      "seed": 843204,
+      "prompt": "Change the time of day to a bright sunny morning. Keep the illustrated desk, laptop and layout the same.",
+      "source_rgb_sha256": "9a130cad6ece1ced72a28be8a23a692b6ad43428c665777a07272c287a84c905"
+    },
+    {
+      "name": "mascot_sheet",
+      "source": "assets/demo/mascot_sheet.webp",
+      "size": [
+        480,
+        384
+      ],
+      "seed": 843205,
+      "prompt": "Give the otter mascot a white sailor cap in every view. Keep the character and the rest of the sheet unchanged.",
+      "source_rgb_sha256": "6ae89cf7c40b56377f1356778cf3b400ccda2889f78f3ae124973986c89808f7"
+    }
+  ],
+  "mixed_recipe": {
+    "schema_version": 1,
+    "default_precision": "nvfp4",
+    "overrides": {
+      "layers.28.feed_forward.w2": "mxfp8",
+      "layers.28.feed_forward.w3": "mxfp8",
+      "layers.29.feed_forward.w3": "mxfp8",
+      "layers.31.feed_forward.w2": "mxfp8",
+      "layers.29.feed_forward.w2": "mxfp8",
+      "layers.30.feed_forward.w3": "mxfp8",
+      "layers.31.feed_forward.w3": "mxfp8",
+      "layers.33.attention.qkv": "mxfp8"
+    },
+    "selector": "top_min_case_relative_mse_gain",
+    "requested_upgrade_count": 8,
+    "upgrade_weight_fraction": 0.05310457516339869
+  }
+}

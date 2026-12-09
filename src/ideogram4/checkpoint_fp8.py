@@ -2,11 +2,53 @@
 
 from __future__ import annotations
 
+from functools import cache
+from importlib.util import find_spec
+
 import torch
 import torch.nn.functional as F
 from torch import nn
 
 from ideogram4.quantized_loading import FP8_E4M3_MAX, FP8_WEIGHT_DTYPE, Fp8Linear
+
+
+def pack_rows_eager(rows: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+  m = rows.size(0)
+  if m % 16:
+    rows = F.pad(rows, (0, 0, 0, -m % 16))
+  low, high = rows.aminmax(dim=1, keepdim=True)
+  scale = torch.maximum(-low, high).float().div_(FP8_E4M3_MAX)
+  # A zero row (including padding) must quantize to zero, not 0/0.
+  scale.clamp_min_(torch.finfo(torch.float32).tiny)
+  return (rows / scale).to(
+    FP8_WEIGHT_DTYPE, memory_format=torch.contiguous_format
+  ), scale
+
+
+@cache
+def _supports_fused_pack(device: torch.device) -> bool:
+  return (
+    device.type == "cuda"
+    and torch.version.cuda is not None
+    and torch.cuda.get_device_capability(device) == (12, 1)
+    and find_spec("triton") is not None
+  )
+
+
+def pack_rows(rows: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+  # One CTA holds one row: cover the 12288-wide MLP but not the 53248-wide
+  # conditioning projection.
+  if (
+    rows.shape[1] <= 16384
+    and rows.dtype == torch.bfloat16
+    and rows.is_contiguous()
+    and not rows.requires_grad
+    and _supports_fused_pack(rows.device)
+  ):
+    from ideogram4.rowwise_fp8 import pack_rows as pack_rows_fused
+
+    return pack_rows_fused(rows)
+  return pack_rows_eager(rows)
 
 
 class _CheckpointFP8Linear(nn.Module):
@@ -65,15 +107,7 @@ class _CheckpointFP8Linear(nn.Module):
     output_shape = (*x.shape[:-1], self.out_features)
     if m == 0:
       return x.new_empty(output_shape)
-    if m % 16:
-      rows = F.pad(rows, (0, 0, 0, -m % 16))
-    low, high = rows.aminmax(dim=1, keepdim=True)
-    scale = torch.maximum(-low, high).float().div_(FP8_E4M3_MAX)
-    # A zero row (including padding) must quantize to zero, not 0/0.
-    scale.clamp_min_(torch.finfo(torch.float32).tiny)
-    activation = (rows / scale).to(
-      FP8_WEIGHT_DTYPE, memory_format=torch.contiguous_format
-    )
+    activation, scale = pack_rows(rows)
     result = torch._scaled_mm(
       activation,
       self.weight.t(),

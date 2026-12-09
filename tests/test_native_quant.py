@@ -72,3 +72,42 @@ def test_packed_operands_match_torchao_through_scale_tile_tails(blackwell, mode,
     torch.testing.assert_close(
       actual.view(torch.uint8), expected.view(torch.uint8), rtol=0, atol=0
     )
+
+
+@pytest.mark.parametrize("candidate", ["weight", "activation"])
+def test_fitted_scales_reduce_block_reconstruction_error(blackwell, candidate):
+  from ideogram4.low_precision import _nvfp4_scale
+  from ideogram4.native_quant import (
+    quantize_nvfp4_activation_fit,
+    quantize_nvfp4_weight,
+  )
+
+  gen = torch.Generator(device=blackwell).manual_seed(267)
+  x = torch.randn(131, 144, generator=gen, dtype=torch.bfloat16, device=blackwell)
+  x[0].zero_()
+  global_scale = _nvfp4_scale(x)
+  target = x.double().cpu().reshape(131, 9, 16)
+  levels = torch.tensor([0, 0.5, 1, 1.5, 2, 3, 4, 6], dtype=torch.double)
+
+  def reconstruction_error(pack):
+    data, scales = pack(x, global_scale)
+    packed = data.view(torch.uint8).cpu()
+    codes = torch.stack((packed & 15, packed >> 4), dim=-1).reshape_as(target)
+    values = levels[(codes & 7).long()] * torch.where(codes < 8, 1, -1)
+    linear_scales = (
+      scales.float()
+      .cpu()
+      .reshape(2, 3, 32, 4, 4)
+      .permute(0, 3, 2, 1, 4)
+      .reshape(256, 12)[:131, :9]
+    )
+    return (
+      (values * linear_scales[..., None] * global_scale.item() - target) ** 2
+    ).sum(-1)
+
+  original = reconstruction_error(quantize_nvfp4)
+  fitted = reconstruction_error(
+    quantize_nvfp4_weight if candidate == "weight" else quantize_nvfp4_activation_fit
+  )
+  assert (fitted <= original + 1e-7).all()
+  assert fitted.sum() < original.sum()

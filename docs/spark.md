@@ -63,6 +63,8 @@ uniformly low precision. To see how the precision choice affects an edit, keep
 the source image, prompt, and seed fixed. For
 model access and official repo IDs see the [model zoo](../README.md#model-zoo).
 
+See [GB10 layer sensitivity and measured edit performance](benchmarks/spark-quantization.md) for quality, latency, and hardware comparisons.
+
 To launch manually from the checkout:
 
 ```bash

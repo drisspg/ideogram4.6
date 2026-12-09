@@ -11,6 +11,38 @@ import triton.language as tl
 
 
 @triton.jit
+def _nvfp4_block_error(magnitudes, scale):
+  x = magnitudes / scale[:, None]
+  # The eight nonnegative E2M1 levels are separated by these midpoints.
+  # Either neighbor has equal squared error at an exact tie.
+  nearest = tl.where(
+    x < 1.75,
+    tl.where(x < 0.75, tl.where(x < 0.25, 0.0, 0.5), tl.where(x < 1.25, 1.0, 1.5)),
+    tl.where(x < 3.5, tl.where(x < 2.5, 2.0, 3.0), tl.where(x < 5.0, 4.0, 6.0)),
+  )
+  diff = magnitudes - nearest * scale[:, None]
+  return tl.sum(diff * diff, 1)
+
+
+@triton.jit
+def _fit_nvfp4_weight_scale(groups, global_scale, initial):
+  # Compare representable E4M3 scales in tensor-normalized units so that
+  # the error remains finite for large and tiny BF16 weights alike.
+  magnitudes = tl.abs(groups) / global_scale
+  initial_bits = initial.to(tl.uint8, bitcast=True).to(tl.int32)
+  best_bits = initial_bits
+  best_error = _nvfp4_block_error(magnitudes, initial.to(tl.float32))
+  for offset in tl.static_range(-3, 7):
+    if offset != 0:
+      bits = tl.minimum(tl.maximum(initial_bits + offset, 8), 126)
+      scale = bits.to(tl.uint8).to(tl.float8e4nv, bitcast=True).to(tl.float32)
+      error = _nvfp4_block_error(magnitudes, scale)
+      best_bits = tl.where(error < best_error, bits, best_bits)
+      best_error = tl.minimum(best_error, error)
+  return best_bits.to(tl.uint8).to(tl.float8e4nv, bitcast=True)
+
+
+@triton.jit
 def _pack_blocks(
   X,
   DATA,
@@ -21,6 +53,7 @@ def _pack_blocks(
   GROUP: tl.constexpr,
   ROWS: tl.constexpr,
   COLS: tl.constexpr,
+  FIT: tl.constexpr = "none",
 ):
   rows = tl.program_id(1) * ROWS + tl.arange(0, ROWS)
   cols = tl.program_id(0) * COLS + tl.arange(0, COLS)
@@ -43,6 +76,19 @@ def _pack_blocks(
     global_scale = tl.load(GLOBAL_SCALE)
     relative = tl.div_rn(amax * (1.0 / 6.0), global_scale)
     scale = tl.clamp(relative, 0.015625, 448.0).to(tl.float8e4nv)
+    if FIT == "weight":
+      scale = _fit_nvfp4_weight_scale(groups, global_scale, scale)
+    elif FIT == "activation":
+      alternative = tl.clamp(tl.div_rn(amax * 0.25, global_scale), 0.015625, 448.0).to(
+        tl.float8e4nv
+      )
+      magnitudes = tl.abs(groups) / global_scale
+      better = _nvfp4_block_error(
+        magnitudes, alternative.to(tl.float32)
+      ) < _nvfp4_block_error(magnitudes, scale.to(tl.float32))
+      scale = tl.where(
+        better, alternative.to(tl.uint8, bitcast=True), scale.to(tl.uint8, bitcast=True)
+      ).to(tl.float8e4nv, bitcast=True)
     # Round the stored scale before using it, and match torchao's two
     # FP32 divisions. Reassociating either can change a tie in the FP4 cast.
     inv = tl.div_rn(tl.div_rn(1.0, global_scale), scale.to(tl.float32))
@@ -99,7 +145,7 @@ def rescale_nvfp4_(
 
 
 def _quantize(
-  x: torch.Tensor, per_tensor_scale: torch.Tensor | None
+  x: torch.Tensor, per_tensor_scale: torch.Tensor | None, *, fit: str = "none"
 ) -> tuple[torch.Tensor, torch.Tensor]:
   if x.ndim != 2 or x.dtype != torch.bfloat16 or not x.is_cuda or not x.is_contiguous():
     raise ValueError("expected a contiguous 2D CUDA BF16 matrix")
@@ -130,7 +176,9 @@ def _quantize(
     rows, cols = 8, 256
     grid = (triton.cdiv(k, cols), triton.cdiv(m, 128) * (128 // rows))
     with torch.cuda.device(x.device):
-      _pack_blocks[grid](x, data, scales, per_tensor_scale, m, k, group, rows, cols)
+      _pack_blocks[grid](
+        x, data, scales, per_tensor_scale, m, k, group, rows, cols, fit
+      )
   if per_tensor_scale is not None:
     data = data.view(torch.float4_e2m1fn_x2)
   return data, scales.view(scale_dtype)
@@ -150,3 +198,17 @@ def quantize_nvfp4(
   from the entire tensor (amax / (6 * 448), bounded away from zero).
   """
   return _quantize(x, per_tensor_scale)
+
+
+def quantize_nvfp4_weight(
+  x: torch.Tensor, per_tensor_scale: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+  """Fit a representable scale per 16 weights once, not in the activation hot path."""
+  return _quantize(x, per_tensor_scale, fit="weight")
+
+
+def quantize_nvfp4_activation_fit(
+  x: torch.Tensor, per_tensor_scale: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+  """Pick between two representable block scales while packing each activation group."""
+  return _quantize(x, per_tensor_scale, fit="activation")
