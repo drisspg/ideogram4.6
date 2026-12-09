@@ -21,6 +21,7 @@ classifiers = [
 
 dependencies = [
   "torch>=2.11",
+  "attn_gym[linear] @ git+https://github.com/meta-pytorch/attention-gym.git@12487231bc227c5c38f2f1faeeeec8541e35bb3f",
   "transformers>=5.7.0,<5.40",
   "safetensors>=0.4.5",
   "accelerate>=1.0.0",
@@ -42,7 +43,7 @@ torchao = ["torchao>=0.17,<0.18"]
 [tool.mypy]
 
 [[tool.mypy.overrides]]
-module = ["transformers.*", "huggingface_hub.*", "bitsandbytes.*", "torchao.*", "anyio.*", "starlette.*", "uvicorn.*", "requests.*", "accelerate.*", "peft.*"]
+module = ["transformers.*", "huggingface_hub.*", "bitsandbytes.*", "torchao.*", "triton.*", "anyio.*", "starlette.*", "uvicorn.*", "requests.*", "accelerate.*", "peft.*"]
 ignore_missing_imports = true
 
 [tool.ruff]
@@ -55,6 +56,9 @@ indent-style = "space"
 [tool.ruff.lint.pycodestyle]
 # match the 2-space indent so E111/E117 don't fire
 max-line-length = 120
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ideogram4"]
