@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import cv2
 import numpy as np
 from PIL import Image
 
-from ideogram4.snapback import BLUR, CHANGE_THRESHOLD, FEATHER, diff_snapback
+from ideogram4.snapback import (
+  BLUR,
+  CHANGE_THRESHOLD,
+  FEATHER,
+  _shade_ring,
+  diff_snapback,
+)
 
 
 def _solid(
@@ -58,6 +65,20 @@ def test_reference_of_different_size_is_resized_to_the_output() -> None:
   output = _solid((10, 10, 10), size=(256, 256))
 
   assert diff_snapback(output, reference).size == (256, 256)
+
+
+def test_shade_ring_matches_discrete_ellipse_at_borders_and_overlaps() -> None:
+  core = np.zeros((163, 229), dtype=np.uint8)
+  core[:34, :51] = 1
+  core[71:93, 64:68] = 1
+  core[85:112, 79:105] = 1
+  core[102, -1] = core[-1, -1] = 1
+  radius = 19
+  ellipse = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1,) * 2)
+
+  np.testing.assert_array_equal(
+    _shade_ring(core, radius), cv2.dilate(core, ellipse) > core
+  )
 
 
 def test_change_reference_decouples_detection_from_composite_base() -> None:

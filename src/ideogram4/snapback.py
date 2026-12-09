@@ -24,18 +24,17 @@ def diff_snapback(
   change_reference: Image.Image | None = None,
 ) -> Image.Image:
   """Restore the pixels of output that the edit did not change from reference."""
-  out = np.asarray(output.convert("RGB"), np.float32)
-  ref_img = reference.convert("RGB")
-  if ref_img.size != output.size:
-    ref_img = ref_img.resize(output.size, Image.Resampling.LANCZOS)
-  ref = np.asarray(ref_img, np.float32)
 
-  cref_img = (change_reference or reference).convert("RGB")
-  if cref_img.size != output.size:
-    cref_img = cref_img.resize(output.size, Image.Resampling.LANCZOS)
-  cref = np.asarray(cref_img, np.float32)
+  def rgb_pixels(image: Image.Image) -> NDArray[np.uint8]:
+    image = image.convert("RGB")
+    if image.size != output.size:
+      image = image.resize(output.size, Image.Resampling.LANCZOS)
+    return np.asarray(image)
 
-  d: NDArray[Any] = np.abs(out - cref).mean(-1)
+  out = rgb_pixels(output)
+  ref = rgb_pixels(reference)
+  cref = ref if change_reference is None else rgb_pixels(change_reference)
+  d: NDArray[Any] = cv2.absdiff(out, cref).mean(-1, dtype=np.float32)
   if blur > 0:
     d = cv2.GaussianBlur(d, (0, 0), blur)
   core: NDArray[Any] = d >= change_thr
@@ -54,22 +53,46 @@ def diff_snapback(
     a = core.astype(np.float32)
 
   if shade_match and core.any():
-    ksz = 2 * max(int(round(feather)), 1) + 1
-    ring = cv2.dilate(
-      core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksz, ksz))
-    ).astype(bool) & ~core.astype(bool)
+    ring = _shade_ring(core, max(int(round(feather)), 1))
     if ring.sum() > 50:
-      lo_lab = _to_lab(out.astype(np.uint8))
-      lr_lab = _to_lab(ref.astype(np.uint8))
+      lo_lab = _to_lab(out)
+      lr_lab = _to_lab(ref)
       for c in range(3):
         lo_lab[..., c] += float(
           lr_lab[..., c][ring].mean() - lo_lab[..., c][ring].mean()
         )
-      out = np.asarray(_from_lab(lo_lab), np.float32)
+      out = _from_lab(lo_lab)
 
   a = a[..., None]
   res = ref * (1 - a) + out * a
   return Image.fromarray(res.clip(0, 255).astype(np.uint8))
+
+
+def _shade_ring(core: NDArray[np.uint8], radius: int) -> NDArray[np.bool_]:
+  """Return the pixels outside core covered by OpenCV's discrete ellipse."""
+  kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1,) * 2)
+  if radius < 16:
+    return cv2.dilate(core, kernel) > core
+
+  # A row of the ellipse expands each horizontal core run on both sides.
+  # Accumulate the interval endpoints, then take their union with a prefix sum.
+  edges = np.diff(core.view(np.int8), axis=1, prepend=np.int8(0), append=np.int8(0))
+  # For highly fragmented masks, dense morphology avoids expanding many runs.
+  if np.count_nonzero(edges) * radius > core.size:
+    return cv2.dilate(core, kernel) > core
+
+  rows, starts = np.nonzero(edges == 1)
+  _, ends = np.nonzero(edges == -1)
+  h, w = core.shape
+  counts = np.zeros((h, w + 1), dtype=np.int32)
+  half_widths = kernel.sum(axis=1, dtype=np.intp) // 2
+  for dy, width in enumerate(half_widths, -radius):
+    lo, hi = rows.searchsorted((-dy, h - dy))
+    yy = rows[lo:hi] + dy
+    np.add.at(counts, (yy, np.maximum(starts[lo:hi] - width, 0)), 1)
+    np.subtract.at(counts, (yy, np.minimum(ends[lo:hi] + width, w)), 1)
+  np.cumsum(counts, axis=1, dtype=np.int32, out=counts)
+  return (counts[:, :-1] != 0) & (core == 0)
 
 
 def _to_lab(rgb_uint8: NDArray[Any]) -> NDArray[Any]:
