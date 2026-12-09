@@ -234,6 +234,50 @@ For the sampler preset, parameter reference, and supported resolutions, see
   from this open-source code, so the same prompt and reference images can give
   different results there.
 
+### Diffusers
+
+Install [🧨 Diffusers](https://github.com/huggingface/diffusers) from `main`:
+
+```bash
+pip install git+https://github.com/huggingface/diffusers
+pip install -U "transformers>=5.18.0" accelerate opencv-python
+```
+
+Text-to-image:
+
+```python
+import torch
+from diffusers import Ideogram46Pipeline
+
+pipe = Ideogram46Pipeline.from_pretrained("ideogram-ai/Ideogram-4.6-dev", dtype=torch.bfloat16)
+pipe.to("cuda")  # or pipe.enable_model_cpu_offload() on GPUs with less memory
+
+prompt = "a ginger cat wearing a tiny wizard hat reading a spellbook"
+image = pipe(prompt, height=1024, width=1024, generator=torch.Generator("cuda").manual_seed(0)).images[0]
+image.save("ideogram4_6.png")
+```
+
+Image editing: pass `reference_images`, one list of images per prompt. Without `height`/`width`, the output comes
+back at the size of the first reference image:
+
+```python
+from diffusers.utils import load_image
+
+reference = load_image(
+    "https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/diffusers/astronaut.jpg"
+)
+image = pipe(
+    "Make the astronaut's suit bright red, keep everything else the same",
+    reference_images=[[reference]],
+    generator=torch.Generator("cuda").manual_seed(0),
+).images[0]
+image.save("ideogram4_6_edit.png")
+```
+
+The defaults are the recommended 12-step sampler, without classifier-free guidance. For prompt upsampling with the
+magic-prompt LoRA, the modular pipeline and LoRA loading, see the
+[Diffusers documentation](https://huggingface.co/docs/diffusers/main/en/api/pipelines/ideogram4_6).
+
 ## Model Summary
 
 Ideogram 4.6 dev is a flow-matching image editing and generation model built on a
