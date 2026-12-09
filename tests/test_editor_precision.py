@@ -122,15 +122,8 @@ def service(cache, monkeypatch):
   monkeypatch.setattr(editor, "enable_checkpoint_fp8_compute", fp8)
   monkeypatch.setattr(
     editor,
-    "materialize_nf4_blocks",
-    lambda model: setattr(model, "compute", "materialized"),
-  )
-  monkeypatch.setattr(
-    editor,
     "fuse_nf4_blocks",
-    lambda model, quantize_activations=False: setattr(
-      model, "compute", "w4a4" if quantize_activations else "w4a16"
-    ),
+    lambda model: setattr(model, "compute", "w4a16"),
   )
 
   def start(*args):
@@ -163,31 +156,25 @@ def last_event(response):
   return json.loads(response.text.splitlines()[-1])
 
 
-@pytest.mark.parametrize(
-  ("flag", "nf4_compute"),
-  [("--materialize-nf4-blocks", "materialized"), ("--fused-nf4-blocks", "w4a16")],
-)
-def test_switch_official_weights_and_denoiser_compute(
-  service, cache, flag, nf4_compute
-):
-  with service.start("--weights", cache["nf4"], flag) as client:
+def test_switch_official_weights_and_denoiser_compute(service, cache):
+  with service.start("--weights", cache["nf4"]) as client:
     health = client.get("/api/health").json()
     assert health["precision"] == "nf4"
-    assert set(health["precisions"]) == {"nf4", "nf4-a4", "fp8", "bf16"}
+    assert set(health["precisions"]) == {"nf4", "fp8", "bf16"}
+    assert edit(client, "nf4-a4").status_code == 400
     assert all(
       value["available"] and value["label"] for value in health["precisions"].values()
     )
-    for mode in [None, "fp8", "fp8", "bf16", "nf4-a4", None]:
+    for mode in [None, "fp8", "fp8", "bf16", None]:
       assert last_event(edit(client, mode))["type"] == "result"
       assert client.get("/api/health").json()["precision"] == (mode or "nf4")
-    assert service.loaded == ["nf4", "fp8", "bf16", "nf4", "nf4"]
+    assert service.loaded == ["nf4", "fp8", "bf16", "nf4"]
     assert service.rendered == [
-      ("nf4", nf4_compute),
+      ("nf4", "w4a16"),
       ("fp8", "w8a8"),
       ("fp8", "w8a8"),
       ("bf16", "native"),
-      ("nf4", "w4a4"),
-      ("nf4", nf4_compute),
+      ("nf4", "w4a16"),
     ]
 
 
@@ -224,14 +211,20 @@ def test_bad_default_can_start_and_serve_another_profile(service, cache, missing
     assert service.loaded == ["bf16"]
 
 
-def test_unsupported_fp8_gpu_does_not_evict_running_model(service, monkeypatch):
-  monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: (8, 9))
-  with service.start() as client:
-    assert not client.get("/api/health").json()["precisions"]["fp8"]["available"]
-    failure = last_event(edit(client, "fp8"))
-    assert failure["type"] == "error" and "9.0" in failure["message"]
-    assert client.get("/api/health").json()["precision"] == "nf4"
-    assert service.loaded == ["nf4"]
+@pytest.mark.parametrize(
+  ("default", "requested", "capability", "minimum"),
+  [("nf4", "fp8", (8, 0), "9.0"), ("bf16", "nf4", (7, 5), "8.0")],
+)
+def test_unsupported_gpu_does_not_evict_running_model(
+  service, monkeypatch, default, requested, capability, minimum
+):
+  monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: capability)
+  with service.start("--precision", default) as client:
+    assert not client.get("/api/health").json()["precisions"][requested]["available"]
+    failure = last_event(edit(client, requested))
+    assert failure["type"] == "error" and minimum in failure["message"]
+    assert client.get("/api/health").json()["precision"] == default
+    assert service.loaded == [default]
 
 
 def test_default_out_of_memory_does_not_block_smaller_profile(service, monkeypatch):
@@ -269,7 +262,19 @@ def test_no_silent_bf16_fallback_when_fp8_conversion_fails(service, monkeypatch)
     assert client.get("/api/health").json()["precision"] is None
     assert not service.rendered
     assert last_event(edit(client))["type"] == "result"
-    assert service.rendered == [("nf4", "native")]
+    assert service.rendered == [("nf4", "w4a16")]
+
+
+def test_failed_nf4_conversion_does_not_serve_unconverted_blocks(service, monkeypatch):
+  def unsupported_layout(model):
+    raise ValueError("Unsupported NF4 layout")
+
+  monkeypatch.setattr(editor, "fuse_nf4_blocks", unsupported_layout)
+  with service.start("--precision", "bf16") as client:
+    failure = last_event(edit(client, "nf4"))
+    assert failure["type"] == "error" and "Unsupported NF4 layout" in failure["message"]
+    assert client.get("/api/health").json()["precision"] is None
+    assert not service.rendered
 
 
 def test_concurrent_switch_is_rejected_while_load_holds_only_slot(service):

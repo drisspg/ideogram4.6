@@ -61,138 +61,17 @@ def _nf4_gemm(
   )
 
 
-# bitsandbytes get_4bit_type("nf4"). Activation encoding is independent of
-# the supplied weight LUT; both operands are widened only inside the GEMM.
-_NF4 = tl.constexpr(
-  (
-    -1.0,
-    -0.6961928009986877,
-    -0.5250730514526367,
-    -0.39491748809814453,
-    -0.28444138169288635,
-    -0.18477343022823334,
-    -0.09105003625154495,
-    0.0,
-    0.07958029955625534,
-    0.16093020141124725,
-    0.24611230194568634,
-    0.33791524171829224,
-    0.44070982933044434,
-    0.5626170039176941,
-    0.7229568362236023,
-    1.0,
-  )
-)
-
-
-@triton.jit
-def _pack_nf4(X, PACKED, SCALES, BLOCKS, WIDE: tl.constexpr, B: tl.constexpr):
-  blocks = tl.program_id(0) * B + tl.arange(0, B)
-  if WIDE:
-    blocks = blocks.to(tl.int64)
-  values = tl.load(
-    X + blocks[:, None] * 64 + tl.arange(0, 64)[None, :],
-    blocks[:, None] < BLOCKS,
-    other=0,
-  ).to(tl.float32)
-  scales = tl.max(tl.abs(values), axis=1)
-  normalized = tl.div_rn(values, tl.where(scales == 0, 1.0, scales)[:, None])
-  # Strict comparisons choose the lower code at a midpoint. Both signed
-  # zeros encode as 7, including blocks whose stored scale is exactly zero.
-  codes = tl.full((B, 64), 0, tl.uint8)
-  for i in tl.static_range(15):
-    codes += (normalized > (_NF4[i] + _NF4[i + 1]) * 0.5).to(tl.uint8)
-  even, odd = tl.split(codes.reshape(B, 32, 2))
-  tl.store(
-    PACKED + blocks[:, None] * 32 + tl.arange(0, 32)[None, :],
-    (even << 4) | odd,
-    blocks[:, None] < BLOCKS,
-  )
-  tl.store(SCALES + blocks, scales, blocks < BLOCKS)
-
-
-def _quantize_nf4_activations(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-  """Pack contiguous, block-aligned BF16 activations high nibble first."""
-  blocks = x.numel() // 64
-  packed = torch.empty((blocks, 32), dtype=torch.uint8, device=x.device)
-  scales = torch.empty(blocks, dtype=torch.float32, device=x.device)
-  _pack_nf4[(triton.cdiv(blocks, 16),)](
-    x, packed, scales, blocks, x.numel() > 2**31 - 1, 16
-  )
-  return packed, scales
-
-
-@triton.jit
-def _load_nf4_tile(
-  PACKED, SCALE, lut, rows, extent, block, K: tl.constexpr, B: tl.constexpr
-):
-  packed = tl.load(
-    PACKED + rows[:, None] * (K // 2) + block * 32 + tl.arange(0, 32)[None, :],
-    rows[:, None] < extent,
-    other=0,
-  )
-  scale = tl.load(SCALE + rows * (K // 64) + block, rows < extent, other=0)
-  codes = tl.interleave(packed >> 4, packed & 15).to(tl.int32)
-  values = tl.gather(lut, codes.reshape(B * 64), 0).reshape(B, 64)
-  return (values * scale[:, None]).to(tl.bfloat16)
-
-
-@triton.jit
-def _nf4_w4a4_gemm(
-  X,
-  XS,
-  W,
-  WS,
-  CODE,
-  BIAS,
-  Y,
-  M,
-  N: tl.constexpr,
-  K: tl.constexpr,
-  HAS_BIAS: tl.constexpr,
-  WIDE: tl.constexpr,
-  BM: tl.constexpr,
-  BN: tl.constexpr,
-):
-  rows = tl.program_id(0) * BM + tl.arange(0, BM)
-  cols = tl.program_id(1) * BN + tl.arange(0, BN)
-  if WIDE:
-    rows = rows.to(tl.int64)
-    cols = cols.to(tl.int64)
-  indices = tl.arange(0, 16)
-  x_lut = tl.full((16,), 0, tl.float32)
-  for i in tl.static_range(16):
-    x_lut = tl.where(indices == i, _NF4[i], x_lut)
-  w_lut = tl.load(CODE + indices)
-  acc = tl.full((BM, BN), 0, tl.float32)
-  for block in range(K // 64):
-    x = _load_nf4_tile(X, XS, x_lut, rows, M, block, K, BM)
-    w = _load_nf4_tile(W, WS, w_lut, cols, N, block, K, BN)
-    acc = tl.dot(x, tl.trans(w), acc)
-  if HAS_BIAS:
-    acc += tl.load(BIAS + cols, cols < N, other=0).to(tl.float32)[None, :]
-  tl.store(
-    Y + rows[:, None] * N + cols[None, :],
-    acc.to(tl.bfloat16),
-    (rows[:, None] < M) & (cols[None, :] < N),
-  )
-
-
 def nf4_linear(
   x: torch.Tensor,
   packed: torch.Tensor,
   absmax: torch.Tensor,
   code: torch.Tensor,
   bias: torch.Tensor | None = None,
-  *,
-  quantize_activations: bool = False,
 ) -> torch.Tensor:
   """Compute x @ dequantize(packed).T + bias with BF16 operands and FP32 accumulation.
 
   Inputs are contiguous, on one CUDA device. The packed weight has shape
   (N*K/2, 1), with one uncompressed FP32 scale per 64 consecutive weights.
-  With quantize_activations=True, pack x to NF4 once per call, with one
-  FP32 absmax per 64 values. Both modes use BF16, not native 4-bit, dots.
   """
   device = x.device
   if not x.is_cuda or x.dtype != torch.bfloat16 or x.ndim not in (2, 3):
@@ -222,28 +101,9 @@ def nf4_linear(
   m = x.numel() // k
   y = torch.empty((*x.shape[:-1], n), device=device, dtype=x.dtype)
   if m and n:
-    bm, bn = 64, 64
+    bn = 64
     wide = max(x.numel(), packed.numel(), y.numel()) > 2**31 - 1
     with torch.cuda.device(device):
-      if quantize_activations:
-        activation, activation_scales = _quantize_nf4_activations(x)
-        _nf4_w4a4_gemm[(triton.cdiv(m, bm), triton.cdiv(n, bn))](
-          activation,
-          activation_scales,
-          packed,
-          absmax,
-          code,
-          bias,
-          y,
-          m,
-          n,
-          k,
-          bias is not None,
-          wide,
-          bm,
-          bn,
-        )
-        return y
       grouped = (
         bias is None
         and 1024 <= m <= 8192

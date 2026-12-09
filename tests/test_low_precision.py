@@ -11,7 +11,7 @@ from ideogram4.constants import (
 from ideogram4.low_precision import (
   AdaptiveOutputPaddedLinear,
   configure_transformer_precision,
-  materialize_nf4_blocks,
+  fuse_nf4_blocks,
 )
 from ideogram4.modeling_ideogram4_6 import Ideogram4_6Config, Ideogram4_6Transformer
 from ideogram4.quantized_loading import Fp8Linear
@@ -29,10 +29,15 @@ def test_bf16_materializes_weight_only_fp8_without_changing_predictions():
   torch.testing.assert_close(model(x), expected, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("leave_dense", [False, True], ids=["packed", "mixed"])
 @torch.inference_mode()
-def test_materialized_nf4_block_matches_packed_projection():
-  if not torch.cuda.is_available() or torch.version.cuda is None:
-    pytest.skip("NF4 CUDA projection")
+def test_fused_nf4_block_reuses_packed_storage_and_rejects_dense_weights(leave_dense):
+  if (
+    not torch.version.cuda
+    or not torch.cuda.is_available()
+    or torch.cuda.get_device_capability() < (8, 0)
+  ):
+    pytest.skip("NF4 needs CUDA BF16 tensor cores")
   config = Ideogram4_6Config(
     emb_dim=128,
     num_heads=2,
@@ -42,20 +47,41 @@ def test_materialized_nf4_block_matches_packed_projection():
     llm_features_dim=64,
   )
   model = Ideogram4_6Transformer(config)
-  model.layers[0].feed_forward.w1 = bnb.nn.Linear4bit(
-    128,
-    256,
-    bias=False,
-    quant_type="nf4",
-    compute_dtype=torch.bfloat16,
-  ).cuda()
-  x = torch.randn(1, 22, 128, device="cuda", dtype=torch.bfloat16)
-  expected = model.layers[0].feed_forward.w1(x)
-  materialize_nf4_blocks(model)
-  assert type(model.layers[0].feed_forward.w1) is nn.Linear
-  torch.testing.assert_close(
-    model.layers[0].feed_forward.w1(x), expected, atol=0, rtol=0
-  )
+  block = model.layers[0]
+  # One-hot rows expose exact decoded weights without accumulation-order noise.
+  expected = {}
+  for name, layer in list(block.named_modules()):
+    if not isinstance(layer, nn.Linear) or not name.startswith(
+      ("attention.", "feed_forward.")
+    ):
+      continue
+    if leave_dense and name == "feed_forward.w3":
+      continue
+    k, n = layer.in_features, layer.out_features
+    quantized = bnb.nn.Linear4bit(
+      k,
+      n,
+      bias=False,
+      quant_type="nf4",
+      compress_statistics=False,
+      compute_dtype=torch.bfloat16,
+    ).cuda()
+    block.set_submodule(name, quantized)
+    x = torch.eye(k, dtype=torch.bfloat16, device="cuda").unsqueeze(0)
+    expected[name] = x, quantized(x), quantized.weight.data_ptr(), k * n
+  if leave_dense:
+    with pytest.raises(ValueError, match=r"feed_forward.w3"):
+      fuse_nf4_blocks(model)
+    return
+  fuse_nf4_blocks(model)
+  for name, (x, output, pointer, count) in expected.items():
+    projection = block.get_submodule(name)
+    assert projection.packed.data_ptr() == pointer
+    assert (
+      projection.packed.dtype == torch.uint8 and projection.packed.numel() == count // 2
+    )
+    assert not any(t.numel() >= count for t in projection.state_dict().values())
+    torch.testing.assert_close(projection(x), output, atol=0, rtol=0)
 
 
 def test_rejects_nf4_instead_of_quantizing_its_packed_bytes():

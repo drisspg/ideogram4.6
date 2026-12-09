@@ -34,7 +34,7 @@ from starlette.routing import Route
 from starlette.types import Message, Receive, Scope, Send
 
 from ideogram4.checkpoint_fp8 import enable_checkpoint_fp8_compute
-from ideogram4.low_precision import fuse_nf4_blocks, materialize_nf4_blocks
+from ideogram4.low_precision import fuse_nf4_blocks
 from ideogram4.pipeline_ideogram4_6 import (
   Ideogram4_6Pipeline,
   Ideogram4_6PipelineConfig,
@@ -209,14 +209,9 @@ CHECKPOINTS = {
 }
 PRECISION_LABELS = {
   "nf4": "NF4 W4A16 · BF16 activations",
-  "nf4-a4": "NF4 W4A4 · decoded to BF16 for GEMM",
   "fp8": "FP8 W8A8 · FP8 denoiser GEMM",
   "bf16": "BF16 · BF16 GEMM",
 }
-
-
-def checkpoint_kind(precision: str) -> str:
-  return "nf4" if precision == "nf4-a4" else precision
 
 
 @dataclass
@@ -226,44 +221,39 @@ class EditorModels:
   default: str = "nf4"
   weights: str | None = None
   config: Ideogram4_6PipelineConfig = field(default_factory=Ideogram4_6PipelineConfig)
-  materialize_nf4: bool = False
-  fused_nf4: bool = False
   resident: Ideogram4_6Pipeline | None = field(default=None, init=False)
   precision: str | None = field(default=None, init=False)
 
   def resolve(self, kind: str) -> Path:
-    if kind == "fp8" and not (
+    minimum_major = {"nf4": 8, "fp8": 9}.get(kind)
+    if minimum_major is not None and not (
       torch.version.cuda is not None
       and torch.cuda.is_available()
-      and torch.cuda.get_device_capability() >= (9, 0)
+      and torch.cuda.get_device_capability()[0] >= minimum_major
     ):
       raise ValueError(
-        "FP8 W8A8 needs an NVIDIA CUDA device with compute capability 9.0 or newer. Choose another precision."
+        f"{kind.upper()} needs an NVIDIA CUDA device with compute capability "
+        f"{minimum_major}.0 or newer. Choose another precision."
       )
-    override = self.weights if kind == checkpoint_kind(self.default) else None
+    override = self.weights if kind == self.default else None
     return CHECKPOINTS[kind].resolve(override)
 
   def choices(self) -> dict[str, dict[str, str | bool]]:
-    available = {}
-    for kind in CHECKPOINTS:
+    choices: dict[str, dict[str, str | bool]] = {}
+    for kind, label in PRECISION_LABELS.items():
       try:
         self.resolve(kind)
       except ValueError:
-        available[kind] = False
+        available = kind == self.precision
       else:
-        available[kind] = True
-    return {
-      name: {
-        "label": label,
-        "available": name == self.precision or available[checkpoint_kind(name)],
-      }
-      for name, label in PRECISION_LABELS.items()
-    }
+        available = True
+      choices[kind] = {"label": label, "available": available}
+    return choices
 
   def select(self, precision: str) -> Ideogram4_6Pipeline:
     if self.resident is not None and self.precision == precision:
       return self.resident
-    root = self.resolve(checkpoint_kind(precision))
+    root = self.resolve(precision)
     self.precision = None
     self.resident = None
     gc.collect()
@@ -279,13 +269,8 @@ class EditorModels:
         raise ValueError(
           "No eligible checkpoint FP8 denoiser weights found for W8A8 compute."
         )
-    elif precision == "nf4-a4":
-      fuse_nf4_blocks(pipe.conditional_transformer, quantize_activations=True)
     elif precision == "nf4":
-      if self.materialize_nf4:
-        materialize_nf4_blocks(pipe.conditional_transformer)
-      elif self.fused_nf4:
-        fuse_nf4_blocks(pipe.conditional_transformer)
+      fuse_nf4_blocks(pipe.conditional_transformer)
     self.resident = pipe
     self.precision = precision
     return pipe
@@ -521,17 +506,6 @@ def main() -> None:
     "--weights",
     help="Local copy or official repo ID for the default profile's checkpoint. Other profiles use the offline Hugging Face cache.",
   )
-  nf4 = parser.add_mutually_exclusive_group()
-  nf4.add_argument(
-    "--fused-nf4-blocks",
-    action="store_true",
-    help="Experimental packed NF4 × BF16 block GEMMs; unpack tiles inside a Triton kernel.",
-  )
-  nf4.add_argument(
-    "--materialize-nf4-blocks",
-    action="store_true",
-    help="Use about 12 GiB extra memory to avoid repeatedly dequantizing attention and MLP weights.",
-  )
   parser.add_argument(
     "--unmasked-single-sample",
     action="store_true",
@@ -554,8 +528,6 @@ def main() -> None:
       unmasked_single_sample=args.unmasked_single_sample,
       optimize_denoiser=args.optimize_denoiser,
     ),
-    materialize_nf4=args.materialize_nf4_blocks,
-    fused_nf4=args.fused_nf4_blocks,
   )
   try:
     models.select(models.default)
