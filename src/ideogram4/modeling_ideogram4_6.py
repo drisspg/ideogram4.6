@@ -332,7 +332,8 @@ class Ideogram4_6Transformer(nn.Module):
     """Velocity prediction.
 
     Args:
-      llm_features: (B, L, llm_features_dim) Qwen3-VL conditioning features.
+      llm_features: (B, T, llm_features_dim) Qwen3-VL features. The prefix
+        of length T must contain all text positions; T may equal L.
       x: (B, L, in_channels) noise tokens.
       ref_latents: (B, L, ref_in_channels) reference image latents for img2img
         conditioning.
@@ -360,7 +361,10 @@ class Ideogram4_6Transformer(nn.Module):
     ref_latents = ref_latents.to(param_dtype)
 
     indicator = indicator.to(torch.long)
-    llm_token_mask = (indicator == LLM_TOKEN_INDICATOR).to(x.dtype).unsqueeze(-1)
+    text_end = llm_features.shape[1]
+    llm_token_mask = (
+      (indicator[:, :text_end] == LLM_TOKEN_INDICATOR).to(x.dtype).unsqueeze(-1)
+    )
     output_image_mask = (indicator == OUTPUT_IMAGE_INDICATOR).to(x.dtype).unsqueeze(-1)
     ref_latent_mask = (
       (indicator == INPUT_IMAGE_LATENT_INDICATOR).to(x.dtype).unsqueeze(-1)
@@ -383,6 +387,8 @@ class Ideogram4_6Transformer(nn.Module):
     llm_features = self.llm_cond_norm(llm_features)
     llm_features = self.llm_cond_proj(llm_features) * llm_token_mask
 
+    if text_end < seq_len:
+      llm_features = F.pad(llm_features, (0, 0, 0, seq_len - text_end))
     h = x + llm_features + ref_latents
 
     image_indicator_embedding = self.embed_image_indicator(

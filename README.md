@@ -100,7 +100,7 @@ less than US$1M in annual revenue. See [License](#license).
 
 ## Quick Start
 
-On NVIDIA DGX Spark, see [Spark setup, checkpoint-free benchmark, and inference examples](docs/spark.md).
+On NVIDIA DGX Spark, use the [personal browser editor](docs/spark.md#browser-editor) to upload an image, watch denoising and download the full-resolution edit. See the [Spark guide](docs/spark.md) for CLI inference and benchmarking.
 
 ### Install
 

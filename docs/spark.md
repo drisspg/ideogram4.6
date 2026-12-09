@@ -18,6 +18,38 @@ GPU. Select it explicitly: GB10 has unified memory, and `nvidia-smi` can
 report free device memory as N/A. On a standalone system without that helper,
 run the Python command directly.
 
+## Browser editor
+
+The personal editor keeps one pipeline resident and processes one edit at a time.
+Upload a still PNG or JPEG, describe the change, and click **Generate edit**.
+The output pane shows actual denoising previews every three steps. **Download PNG**
+saves the final image at the source dimensions, not the thumbnail resolution.
+The upload limit is 24 MiB / 4 megapixels, with sides of 256–4096 pixels and
+an aspect ratio up to 6:1; the model also checks its 32-pixel edit grid.
+Prompts and images stay on the Spark. Unlike the CLI's hosted options, this
+private editor does not use an external prompt enhancer or Hive screening.
+
+To launch manually from the checkout (one-time key setup; keep the key private):
+
+```bash
+uv pip install --python .venv/bin/python -e '.[editor]'
+install -d -m 700 ~/.config/ideogram46
+(umask 077; set -C; .venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(32))' > ~/.config/ideogram46/editor.key)
+gpu-run --no-wait 0 -- .venv/bin/python -m ideogram4.editor --key-file ~/.config/ideogram46/editor.key
+```
+
+The default listen address is loopback. On the laptop, forward the port with
+`ssh -N -L 7860:127.0.0.1:7860 USER@SPARK`, then open
+`http://127.0.0.1:7860`. Retrieve the access key using SSH and paste it into
+**Seed & access**. Alternatively open a URL ending in `/#key=YOUR_KEY`; the
+page removes the fragment after reading it and keeps the key in this tab only.
+
+For direct access on trusted Wi-Fi, launch with `--host SPARK_LAN_IP` and open
+`http://SPARK_LAN_IP:7860` on the laptop. HTTP is not encrypted: use an SSH
+tunnel on other networks, and do not expose this port to the Internet. When
+the editor is bound to the LAN address, use that address rather than
+`127.0.0.1` as the **remote** target of the SSH tunnel.
+
 ## No-download iteration
 
 ```bash
@@ -32,6 +64,17 @@ and relative L2 output error against the same block before conversion. It does
 **not** measure loading, the whole denoiser, prompt encoding, decoding, or image
 quality. Change `--tokens` to probe a different packed sequence length;
 `--help` lists the available precision modes.
+
+## Conditioning on the Spark
+
+The editor doesn't run the text encoder on all the image and reference tokens.
+It keeps the packed text prefix, then pads the *projected* features to the
+denoiser length. For CUDA NF4 Qwen it retains masked rows up to the **next**
+128-row boundary (or the original sequence length, if shorter). On GB10 this
+preserved the full sequence's text features exactly in a sweep of ten prompt
+lengths from 6 to 730 tokens with 1,280 trailing image/reference slots.
+Trimming to the final text token changed the features. This is a measured
+choice for this checkpoint and hardware, not a bitwise guarantee for every edit.
 
 ## Full inference
 

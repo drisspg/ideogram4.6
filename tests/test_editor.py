@@ -1,0 +1,229 @@
+import asyncio
+import base64
+import io
+import json
+import threading
+
+import pytest
+from PIL import Image
+
+pytest.importorskip("httpx")
+pytest.importorskip("starlette")
+pytest.importorskip("uvicorn")
+pytest.importorskip("python_multipart")
+import httpx
+from starlette.testclient import TestClient
+
+from ideogram4 import editor
+from ideogram4.editor import create_app
+from ideogram4.pipeline_ideogram4_6 import Ideogram4_6PipelineConfig
+
+
+class EditModel:
+  config = Ideogram4_6PipelineConfig()
+
+  def __call__(self, prompt, *, reference_images, seed, on_preview):
+    assert prompt == "make it blue"
+    assert seed == 42
+    src = reference_images[0][0]
+    assert src.getpixel((0, 0)) == (255, 0, 0)
+    frame = Image.new("RGB", (64, 64), "purple")
+    on_preview(3, 12, frame)
+    return [Image.new("RGB", src.size, "blue")]
+
+
+def upload(size=(513, 321)):
+  encoded = io.BytesIO()
+  Image.new("RGB", size, "red").save(encoded, "PNG")
+  return {"image": ("source.png", encoded.getvalue(), "image/png")}
+
+
+def test_local_editor_stream():
+  with TestClient(create_app(EditModel(), "test-key")) as client:
+    assert client.get("/").status_code == 200
+    assert client.post("/api/edit").status_code == 401
+    client.headers["Authorization"] = "Bearer test-key"
+    assert client.get("/api/health").json()["ready"]
+    result = client.post(
+      "/api/edit", files=upload(), data={"prompt": "make it blue", "seed": "42"}
+    )
+    assert result.status_code == 200
+    status, preview, final = [json.loads(line) for line in result.iter_lines()]
+    assert [status["type"], preview["type"], final["type"]] == [
+      "status",
+      "preview",
+      "result",
+    ]
+    assert (preview["step"], preview["total"]) == (3, 12)
+    assert preview["image"].startswith("data:image/jpeg;base64,")
+    png = Image.open(io.BytesIO(base64.b64decode(final["image"].split(",")[1])))
+    assert png.format == "PNG" and png.size == (513, 321)
+    assert (final["width"], final["height"], final["seed"]) == (*png.size, 42)
+    assert png.getpixel((0, 0)) == (0, 0, 255)
+
+
+@pytest.mark.parametrize("fmt", ["PNG", "JPEG", "WEBP", "APNG"])
+def test_only_still_png_and_jpeg_with_white_background(fmt):
+  class ImageModel(EditModel):
+    def __call__(self, prompt, *, reference_images, **kwargs):
+      return [reference_images[0][0]]
+
+  frame = Image.new("RGBA", (512, 320), (255, 0, 0, 0))
+  encoded = io.BytesIO()
+  if fmt == "APNG":
+    frame.save(
+      encoded,
+      "PNG",
+      save_all=True,
+      append_images=[Image.new("RGBA", frame.size, "red")],
+    )
+  elif fmt == "JPEG":
+    frame.convert("RGB").save(encoded, fmt)
+  else:
+    frame.save(encoded, fmt)
+  with TestClient(
+    create_app(ImageModel(), "key"), headers={"Authorization": "Bearer key"}
+  ) as client:
+    response = client.post(
+      "/api/edit",
+      files={"image": ("image", encoded.getvalue())},
+      data={"prompt": "edit"},
+    )
+    if fmt in ("WEBP", "APNG"):
+      assert response.status_code == 400
+    else:
+      assert response.status_code == 200
+      image = json.loads(response.text.splitlines()[-1])["image"]
+      with Image.open(io.BytesIO(base64.b64decode(image.split(",")[1]))) as output:
+        with Image.open(io.BytesIO(encoded.getvalue())) as source:
+          expected = (255, 255, 255) if fmt == "PNG" else source.getpixel((0, 0))
+          assert output.getpixel((0, 0)) == expected
+
+
+def test_upload_errors_release_slot(monkeypatch):
+  app = create_app(EditModel(), "key")
+  monkeypatch.setattr(editor, "MAX_UPLOAD", 256)
+  monkeypatch.setattr(editor, "UPLOAD_TIMEOUT", 0.05)
+
+  async def exercise():
+    async def oversized():
+      yield b'--test\r\nContent-Disposition: form-data; name="image"; filename="x"\r\n\r\n'
+      yield b"x" * 200
+
+    async def stalled():
+      await asyncio.Event().wait()
+      yield b""
+
+    async with httpx.AsyncClient(
+      transport=httpx.ASGITransport(app=app),
+      base_url="http://editor",
+      headers={"Authorization": "Bearer key"},
+    ) as client:
+      for body, length, code in [
+        (oversized(), 240, 413),
+        (b"123", 257, 413),
+        (stalled(), 12, 408),
+        (b"broken", 6, 400),
+      ]:
+        response = await asyncio.wait_for(
+          client.post(
+            "/api/edit",
+            headers={
+              "Content-Type": "multipart/form-data; boundary=test",
+              "Content-Length": str(length),
+            },
+            content=body,
+          ),
+          1,
+        )
+        assert response.status_code == code and response.json()["detail"]
+        assert (await client.get("/api/health")).json()["ready"]
+
+  asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
+def test_disconnect_keeps_slot_until_worker_stops(spec_version):
+  entered, checkpoint, cancelled, finish = (threading.Event() for _ in range(4))
+
+  class WaitingModel(EditModel):
+    def __call__(self, prompt, *, reference_images, on_preview, **kwargs):
+      entered.set()
+      assert checkpoint.wait(5)
+      try:
+        on_preview(1, 2, reference_images[0][0])
+      except InterruptedError:
+        cancelled.set()
+        assert finish.wait(5)
+        raise
+      return [reference_images[0][0]]
+
+  app = create_app(WaitingModel(), "key")
+
+  async def exercise():
+    post = httpx.Request(
+      "POST",
+      "http://editor/api/edit",
+      headers={"Authorization": "Bearer key"},
+      files=upload(),
+      data={"prompt": "edit"},
+    )
+    incoming = asyncio.Queue()
+    await incoming.put({"type": "http.request", "body": post.read()})
+    scope = {
+      "type": "http",
+      "asgi": {"spec_version": spec_version},
+      "http_version": "1.1",
+      "scheme": "http",
+      "method": "POST",
+      "path": "/api/edit",
+      "query_string": b"",
+      "headers": [(k.lower(), v) for k, v in post.headers.raw],
+    }
+
+    async def send(message):
+      pass
+
+    async with httpx.AsyncClient(
+      transport=httpx.ASGITransport(app=app),
+      base_url="http://editor",
+      headers={"Authorization": "Bearer key"},
+    ) as client:
+      response = asyncio.create_task(app(scope, incoming.get, send))
+      try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        await incoming.put({"type": "http.disconnect"})
+        await asyncio.wait_for(response, 1)
+        checkpoint.set()
+        assert await asyncio.to_thread(cancelled.wait, 1)
+        health = (await client.get("/api/health")).json()
+        assert health["busy"] and not health["ready"]
+        assert (await client.post("/api/edit", files=upload())).status_code == 409
+      finally:
+        checkpoint.set()
+        finish.set()
+
+      async def ready():
+        while not (await client.get("/api/health")).json()["ready"]:
+          await asyncio.sleep(0.001)
+
+      await asyncio.wait_for(ready(), 1)
+
+  asyncio.run(exercise())
+
+
+def test_bad_uploads_do_not_occupy_gpu_slot():
+  with TestClient(
+    create_app(EditModel(), "test-key"), headers={"Authorization": "Bearer test-key"}
+  ) as client:
+    for files in ({"image": ("bad.png", b"not an image")}, upload((100, 64))):
+      assert (
+        client.post("/api/edit", files=files, data={"prompt": "edit"}).status_code
+        == 400
+      )
+    assert (
+      client.post(
+        "/api/edit", files=upload(), data={"prompt": "make it blue", "seed": "42"}
+      ).status_code
+      == 200
+    )

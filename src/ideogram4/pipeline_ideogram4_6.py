@@ -7,7 +7,7 @@ import os
 import warnings
 from dataclasses import dataclass
 from posixpath import dirname as _posix_dirname, join as _posix_join
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 import torch
 from accelerate import init_empty_weights
@@ -663,8 +663,17 @@ class Ideogram4_6Pipeline:
     t_idx = torch.zeros_like(h_idx)
     image_pos = torch.stack([t_idx, h_idx, w_idx], dim=1) + IMAGE_POSITION_OFFSET
 
-    token_ids = torch.zeros(batch_size, total_seq_len, dtype=torch.long)
-    text_position_ids = torch.zeros(batch_size, total_seq_len, 3, dtype=torch.long)
+    # Qwen is causal: reference and noise slots after the last text position
+    # cannot affect a prompt embedding. Retain left padding for mixed batches.
+    text_end = cond_len - min(num_ref_tokens)
+    if self.device.type == "cuda" and getattr(
+      self.text_encoder, "is_loaded_in_4bit", False
+    ):
+      # Keep masked padding and a full 128-row tile: on Spark, dropping the
+      # suffix entirely changes NF4 Qwen activations. See docs/spark.md.
+      text_end = min(total_seq_len, (text_end // 128 + 1) * 128)
+    token_ids = torch.zeros(batch_size, text_end, dtype=torch.long)
+    text_position_ids = torch.zeros(batch_size, text_end, 3, dtype=torch.long)
     position_ids = torch.zeros(batch_size, total_seq_len, 3, dtype=torch.long)
 
     segment_ids = torch.full(
@@ -691,7 +700,6 @@ class Ideogram4_6Pipeline:
       text_start = pad_len
       ref_start = text_start + num_text
       token_ids[b, text_start:ref_start] = toks
-      # Reference and image token slots stay at 0.
 
       text_pos = torch.arange(num_text)
       text_pos_3d = torch.stack([text_pos, text_pos, text_pos], dim=1)
@@ -780,7 +788,7 @@ class Ideogram4_6Pipeline:
     batch_size, seq_len = token_ids.shape
 
     # Real text positions are exactly the LLM_TOKEN_INDICATOR positions.
-    attention_mask = (indicator == LLM_TOKEN_INDICATOR).to(torch.long)
+    attention_mask = (indicator[:, :seq_len] == LLM_TOKEN_INDICATOR).to(torch.long)
 
     pos_2d = text_position_ids[..., 0].contiguous()
 
@@ -860,6 +868,8 @@ class Ideogram4_6Pipeline:
     schedule: Optional[LogitNormalSchedule] = None,
     raise_on_caption_issues: bool = True,
     snapback: bool = True,
+    on_preview: Callable[[int, int, Image.Image], None] | None = None,
+    preview_interval: int = 3,
   ) -> list[Image.Image]:
     """Generate images for the given prompts.
 
@@ -876,7 +886,16 @@ class Ideogram4_6Pipeline:
     first reference image, the pixels the edit did not change are restored from
     that reference. Other outputs, including text-to-image, are returned as
     generated.
+
+    ``on_preview(step, num_steps, image)`` receives a denoised estimate of the
+    first image every ``preview_interval`` steps and on the final step (1-based).
+    Previews are at most 384 pixels per side, before resizing or snapback. An
+    exception from the callback interrupts generation.
     """
+    if on_preview is not None and (
+      type(preview_interval) is not int or preview_interval < 1
+    ):
+      raise ValueError("preview_interval must be a positive integer")
     if isinstance(prompts, str):
       prompts = [prompts]
 
@@ -944,6 +963,13 @@ class Ideogram4_6Pipeline:
       v = out[:, cond_len:]
       delta = schedule_values[i] - schedule_values[i + 1]
       z = z + v * delta
+      if on_preview is not None:
+        step = num_steps - i
+        if step % preview_interval == 0 or i == 0:
+          # The sampler advances from noise (t=0) toward clean data (t=1).
+          estimate = z[:1] + (1 - schedule_values[i]) * v[:1]
+          preview = self._decode(estimate, grid_h=grid_h, grid_w=grid_w, max_side=384)  # type: ignore[arg-type]
+          on_preview(step, num_steps, preview[0])
 
     images = self._decode(z, grid_h=grid_h, grid_w=grid_w)  # type: ignore[arg-type]
     if output_size is not None and output_size != (width, height):
@@ -957,7 +983,9 @@ class Ideogram4_6Pipeline:
       ]
     return images
 
-  def _decode(self, z: torch.Tensor, *, grid_h: int, grid_w: int) -> list[Image.Image]:
+  def _decode(
+    self, z: torch.Tensor, *, grid_h: int, grid_w: int, max_side: int | None = None
+  ) -> list[Image.Image]:
     """Unpatch and run the autoencoder decoder."""
     batch_size = z.shape[0]
     patch_size = self.config.patch_size
@@ -968,6 +996,14 @@ class Ideogram4_6Pipeline:
     z = z.view(batch_size, grid_h, grid_w, patch_size, patch_size, ae_channels)
     z = z.permute(0, 5, 1, 3, 2, 4).contiguous()
     z = z.view(batch_size, ae_channels, grid_h * patch_size, grid_w * patch_size)
+
+    if max_side is not None:
+      h, w = z.shape[-2:]
+      max_latent_side = max_side // self.config.ae_scale_factor
+      if max(h, w) > max_latent_side:
+        ratio = max_latent_side / max(h, w)
+        size = (max(1, round(h * ratio)), max(1, round(w * ratio)))
+        z = torch.nn.functional.interpolate(z, size=size, mode="area")
 
     z = z.to(self.dtype)
     decoded = self.autoencoder.decoder(z)
