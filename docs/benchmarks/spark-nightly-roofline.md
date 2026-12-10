@@ -63,6 +63,22 @@ All SDPA operands are BF16; useful FLOPs count the two matrix products (`2 × B 
 
 Text runs **252 BF16 `aten::mm` calls**, totaling **72.1 / 69.3 ms** (**6.17 / 6.41 useful TFLOP/s**, `2MNK`). The `aten::mul` and GPU *copy kernels* in the text phase total **216.4 / 1.8 ms**; this is consistent with FP8 [`Fp8Linear`](../../src/ideogram4/quantized_loading.py) converting and scaling weights before BF16 GEMM, versus NVFP4 serving from the [BF16 checkpoint](../../src/ideogram4/editor.py) with native quantization limited to the denoiser. The FP8 text trace is not evidence of slow FP8 GEMM or slow text attention. No matched small-M BF16 text GEMM roof was measured.
 
+## Where to try vertical fusion
+
+On the Spark, open `~/agent_space/ideogram46-gb10-fp8-trace/one-step-fp8-fusion-candidates.pftrace` in Perfetto. Filter tracks by **Fusion candidates**. Each slice groups the kernels of a particular producer→consumer chain. The raw CUDA kernels and the Transformer Nuggets Roofline track are unchanged. These are overlays on the original nightly trace, not a capture of newly fused kernels.
+
+| Candidate | Occurrences | Current kernel activity in this one-step edit |
+| --- | ---: | ---: |
+| Text FP8 weight cast + row-scale cast → BF16 multiply, **excluding** the following BF16 GEMM | 252 per edit | 214.77 ms |
+| Denoiser RMSNorm → gate multiply → residual add (after attention and MLP) | 68 per denoiser call | 116.40 ms |
+| Denoiser Q/K layout copies → head RMSNorm → rotary | 34 per denoiser call | 103.14 ms |
+| Already-fused SwiGLU → separate FP8 input pack for `w2` | 34 per denoiser call | 99.96 ms |
+| VAE sigmoid → multiply | 21 encode / 29 preview / 29 final | 50.04 / 7.45 / 96.58 ms |
+
+**Start with the residual chain:** it recurs twice per block and doesn't require changing attention or the GEMM. Offline Inductor codegen on the capture's PyTorch nightly for SM121 emitted one Triton kernel with one output store for RMSNorm, multiply and add. Text dequantization also lowered to one kernel for a 4,096 × 4,096 weight. Keeping `emulate_precision_casts=True` matters: the eager scales and intermediate products round to BF16. Codegen does not establish numerical parity on the GPU or a speedup. Compare GPU outputs and warm full edits before enabling either. For SwiGLU→pack, the existing pack is a separate Triton kernel; wrapping the Python caller in `torch.compile` does not by itself establish fusion across that boundary.
+
+The roughly 290 ms `cudaStreamSynchronize` in `_build_inputs` is **not** a fusion candidate: a 256-byte upload (0.448 µs GPU copy) waited behind the reference encoder. The five input uploads now request nonblocking copies on the current stream. The captured wait predates this change; its duration is not recoverable GPU idle time or a measured wall-time improvement.
+
 ## Denoiser projections and measured reference points
 
 The table uses `34 × 2MNK` logical work (M = 6,432) and **GEMM kernels only**, including their in-kernel epilogues, not separate packing/rescale. Rates are work divided by summed kernel duration. NVFP4's denominator for the last column is **355.279 TFLOP/s**, a measured 8,192³ prepacked GEMM using the *same named native CUTLASS kernel*; it is a route-matched, **not shape-matched**, reference, not an efficiency limit.
