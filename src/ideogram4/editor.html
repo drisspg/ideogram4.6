@@ -47,9 +47,9 @@ summary { font-size:13px; color:var(--muted); font-weight:650 } details { margin
 <div class="head"><h2>Preview</h2><div class="tools"><button type="button" class="button" id="useVersion" hidden>Edit this result</button><button type="button" class="button" id="compare" hidden>Compare</button><a class="button" id="download" hidden download="ideogram-edit.png">Download PNG ↓</a></div></div>
 <div class="frames">
 <figure><figcaption>Image 1 <span class="num" id="sourceVersion"></span></figcaption><div class="stage"><span class="empty">No source image</span><img id="source" alt="Image 1, the source for the next edit" hidden></div><p id="sourceMeta" class="meta"></p></figure>
-<figure><figcaption id="outputLabel">Output</figcaption><div class="stage"><span class="empty" id="empty">Your edit appears here</span><img id="output" alt="Edit preview" hidden></div><p id="outputMeta" class="meta"></p></figure>
+<figure><figcaption id="outputLabel">Output</figcaption><div class="stage"><span class="empty" id="empty">Your edit appears here</span><img id="output" alt="Edit preview" hidden></div><p id="outputMeta" class="meta"></p><p id="outputTiming" class="meta" hidden><span id="duration"></span> · <time id="generatedAt"></time></p></figure>
 </div>
-<div class="monitor"><div class="readout"><span id="message" role="status">Choose an image to begin.</span><span id="count"></span></div><progress id="progress" aria-label="Denoising progress" value="0" max="1"></progress></div>
+<div class="monitor"><div class="readout"><span id="message" role="status">Choose an image to begin.</span><span id="count"></span></div><progress id="progress" aria-label="Denoising progress" value="0" max="1"></progress><p id="elapsed" class="hint" hidden></p></div>
 <section class="history" id="history" aria-labelledby="historyTitle" hidden>
 <div class="head"><h2 id="historyTitle">Versions</h2><button type="button" class="button" id="clearHistory" hidden>Clear history</button></div>
 <p class="hint">Preview any version. To start a new edit from it, choose “Edit this result.” This page keeps the original and up to eight results until you leave.</p>
@@ -67,6 +67,8 @@ const requestOptions = { credentials:'omit', cache:'no-store', redirect:'error' 
 let ready = false, active = null, preparing = false, healthRequest, healthTimer;
 let base = null, reference = null, viewed = null, versions = [], versionNumber = 0;
 const maxResults = 8, images = new Set();
+const localDateTime = new Intl.DateTimeFormat(undefined, {dateStyle:'medium', timeStyle:'medium'});
+const elapsedSeconds = startedAt => (performance.now() - startedAt) / 1000;
 function sync() {
   const prompt = $('prompt').value.trim(), busy = !!active || preparing;
   $('prompt').setCustomValidity([...prompt].length > 4096 ? 'Use up to 4,096 characters.' : '');
@@ -189,9 +191,13 @@ function renderPreview() {
   $('outputLabel').textContent = image?.label || 'Output';
   $('outputMeta').textContent = result ? `${image.meta} · From ${viewed.parent.label}` : (image?.meta || '');
   $('empty').textContent = active ? 'Waiting for first preview' : 'Your edit appears here';
-  $('compare').hidden = $('download').hidden = !result;
+  $('compare').hidden = $('download').hidden = $('outputTiming').hidden = !result;
+  $('elapsed').hidden = !active;
   if (result) {
     $('download').href = image.url; $('download').download = image.file.name;
+    $('duration').textContent = `Generated in ${viewed.duration.toFixed(1)} s`;
+    $('generatedAt').dateTime = viewed.generatedAt.toISOString();
+    $('generatedAt').textContent = localDateTime.format(viewed.generatedAt);
   } else $('download').removeAttribute('href');
   $('useVersion').hidden = !image;
   $('useVersion').textContent = result ? 'Edit this result' : 'Use original as Image 1';
@@ -373,7 +379,7 @@ async function* events(body) {
     }
   } finally { reader.releaseLock(); }
 }
-async function saveResult(event, prefix, signal) {
+async function saveResult(event, prefix, signal, startedAt) {
   const encoded = event.image.slice(prefix.length);
   if (encoded.length > maxImageBase64Chars) throw Error('The result is too large to keep for another edit.');
   const bytes = atob(encoded), png = new Uint8Array(bytes.length);
@@ -383,7 +389,7 @@ async function saveResult(event, prefix, signal) {
   if (signal.aborted) return;
   const width = img.naturalWidth, height = img.naturalHeight;
   const image = rememberImage(file, img, `Version ${++versionNumber}`, `${width} × ${height} px · Seed ${event.seed}`, width, height);
-  viewed = {image, parent:base}; versions.push(viewed);
+  viewed = {image, parent:base, duration:elapsedSeconds(startedAt), generatedAt:new Date()}; versions.push(viewed);
   if (versions.length > 1 + maxResults) {
     versions.splice(versions.findIndex(version => version.parent && version.image !== base), 1);
   }
@@ -392,13 +398,18 @@ async function saveResult(event, prefix, signal) {
 $('controls').onsubmit = async e => {
   e.preventDefault(); if ($('run').disabled) return;
   const req = active = new AbortController(); let waiting = false;
+  const startedAt = performance.now();
+  const updateElapsed = () => { $('elapsed').textContent = `Elapsed: ${Math.floor(elapsedSeconds(startedAt))} s`; };
+  updateElapsed();
+  const timer = setInterval(updateElapsed, 1000);
+  req.signal.addEventListener('abort', () => clearInterval(timer), {once:true});
   ready = false; $('health').className = ''; $('health').textContent = 'Spark processing'; sync(); renderPreview(); message('Sending edit…');
-  const form = new FormData(); form.set('image',base.file);
-  if (reference) form.set('reference',reference.file);
-  form.set('prompt',$('prompt').value.trim());
-  if (!$('precisionSettings').hidden) form.set('precision',$('precision').value);
-  if ($('seed').value) form.set('seed',String($('seed').valueAsNumber));
   try {
+    const form = new FormData(); form.set('image',base.file);
+    if (reference) form.set('reference',reference.file);
+    form.set('prompt',$('prompt').value.trim());
+    if (!$('precisionSettings').hidden) form.set('precision',$('precision').value);
+    if ($('seed').value) form.set('seed',String($('seed').valueAsNumber));
     const res = await fetch('/api/edit', {...requestOptions, method:'POST', headers:{'X-Editor-Request':'1'}, body:form, signal:req.signal});
     if (!res.ok) { waiting = res.status === 409; const data = await res.json().catch(() => ({})); throw Error(data.detail || `Request failed (${res.status}).`); }
     for await (const event of events(res.body)) {
@@ -410,7 +421,7 @@ $('controls').onsubmit = async e => {
       const prefix = final ? 'data:image/png;base64,' : 'data:image/jpeg;base64,';
       if (typeof event.image !== 'string' || !event.image.startsWith(prefix)) throw Error('Invalid image in editor response.');
       if (final) {
-        await saveResult(event, prefix, req.signal);
+        await saveResult(event, prefix, req.signal, startedAt);
         if (active === req) message(event.unchanged ? 'No pixels changed from Image 1. Try describing the object and its new appearance, or use a different seed.' : 'Your full-size PNG is ready.');
         return;
       }
