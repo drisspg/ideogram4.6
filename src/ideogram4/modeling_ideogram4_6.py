@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import torch
 import torch.nn as nn
@@ -31,6 +31,9 @@ if TYPE_CHECKING:
   ]
   _NormPacker = Callable[
     [torch.Tensor, torch.Tensor, torch.Tensor, float], PackedFP8Rows | None
+  ]
+  _AtenResidual = Callable[
+    [torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float], torch.Tensor | None
   ]
 
 
@@ -280,6 +283,7 @@ class Ideogram4_6TransformerBlock(nn.Module):
     self.gated_residual: (
       Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor] | None
     ) = None
+    self.aten_gated_residual: _AtenResidual | None = None
 
   def _add_gated_residual(
     self,
@@ -288,6 +292,10 @@ class Ideogram4_6TransformerBlock(nn.Module):
     branch: torch.Tensor,
     norm: Ideogram4_6RMSNorm,
   ) -> torch.Tensor:
+    if self.aten_gated_residual is not None and type(norm) is Ideogram4_6RMSNorm:
+      result = self.aten_gated_residual(residual, gate, branch, norm.weight, norm.eps)
+      if result is not None:
+        return result
     # Keep the native weighted reduction and its BF16 rounding boundary.
     normalized = norm(branch)
     if self.gated_residual is not None and _supports_denoiser_fusion(branch):
@@ -435,23 +443,30 @@ class Ideogram4_6Transformer(nn.Module):
       layer.feed_forward.silu_mul = silu_mul
 
   def enable_denoiser_fusion(
-    self, *, gated_residual: bool = False, qk_rotary: bool = False
+    self, *, gated_residual: bool | Literal["aten"] = False, qk_rotary: bool = False
   ) -> None:
     """Opt in to experimental NVIDIA CUDA fusion for this transformer only.
 
-    Merge the residual gate multiply/add or pack strided Q/K together before
-    native normalization and compiled rotary. Neither option changes the
-    SwiGLU or projection paths. Other devices retain their existing paths.
+    Compile residual gate multiply/add or pack Q/K before native normalization
+    and compiled rotary. With `gated_residual="aten"`, try also fusing RMSNorm
+    into the residual, falling back to native RMSNorm and the compiled gate/add.
+    Neither option changes SwiGLU or projection paths.
     """
     if not (gated_residual or qk_rotary):
       return
     compile_pointwise = _pointwise_compiler()
     residual = compile_pointwise(_gated_residual) if gated_residual else None
     rotary = compile_pointwise(_apply_rotary_pos_emb) if qk_rotary else None
+    aten_residual: _AtenResidual | None = None
+    if gated_residual == "aten":
+      from ideogram4.aten_residual import maybe_aten_gated_residual
+
+      aten_residual = maybe_aten_gated_residual
     for layer in self.layers:
       assert isinstance(layer, Ideogram4_6TransformerBlock)
       if residual is not None:
         layer.gated_residual = residual
+        layer.aten_gated_residual = aten_residual
       if rotary is not None:
         layer.attention.packed_qk_rotary = rotary
 

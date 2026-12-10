@@ -15,7 +15,8 @@ from ideogram4.modeling_ideogram4_6 import Ideogram4_6TransformerBlock
 if TYPE_CHECKING:
   from ideogram4.pipeline_ideogram4_6 import Ideogram4_6Pipeline
 
-REGIONS = ("residual", "qk", "text", "vae", "swiglu-pack", "norm-pack")
+REGIONS = ("residual", "qk", "text", "vae", "swiglu-pack", "norm-pack", "residual-aten")
+_RESIDUAL_REGIONS = frozenset({"residual", "residual-aten"})
 
 
 def require_spark_fusions(regions: Set[str], device: torch.device) -> None:
@@ -24,6 +25,8 @@ def require_spark_fusions(regions: Set[str], device: torch.device) -> None:
   unknown = set(regions).difference(REGIONS)
   if unknown:
     raise ValueError(f"Unknown FP8 fusion regions: {', '.join(sorted(unknown))}")
+  if _RESIDUAL_REGIONS <= regions:
+    raise ValueError("Choose either residual or residual-aten, not both.")
   if (
     device.type != "cuda"
     or torch.version.cuda is None
@@ -35,6 +38,13 @@ def require_spark_fusions(regions: Set[str], device: torch.device) -> None:
     raise ValueError(
       "Spark FP8 VAE fusion requires Inductor with strict_pointwise or PyTorch 2.12.0+cu130."
     )
+  if "residual-aten" in regions:
+    from ideogram4.aten_residual import ATEN_BUILD
+
+    if torch.version.git_version != ATEN_BUILD:
+      raise ValueError(
+        f"Spark FP8 residual-aten requires PyTorch CUDA git revision {ATEN_BUILD}."
+      )
 
 
 def activate_spark_fusions(
@@ -46,11 +56,13 @@ def activate_spark_fusions(
   require_spark_fusions(regions, pipe.device)
   model = pipe.conditional_transformer
   counts: dict[str, int] = {}
-  if regions & {"residual", "qk"}:
+  denoiser_regions = regions & (_RESIDUAL_REGIONS | {"qk"})
+  if denoiser_regions:
     model.enable_denoiser_fusion(
-      gated_residual="residual" in regions, qk_rotary="qk" in regions
+      gated_residual="aten" if "residual-aten" in regions else "residual" in regions,
+      qk_rotary="qk" in regions,
     )
-    counts.update({r: len(model.layers) for r in regions & {"residual", "qk"}})
+    counts.update({r: len(model.layers) for r in denoiser_regions})
   if "text" in regions:
     counts["text"] = quantized_loading.enable_compiled_fp8_dequant(
       pipe.text_encoder.language_model

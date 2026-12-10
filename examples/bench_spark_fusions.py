@@ -4,6 +4,14 @@ Use an exclusive GPU reservation and a new output directory. Each backend is
 warmed outside timing. The default measures A/B then B/A; in both cases the
 checkpoint, input, precision, seed, encoding and device synchronization match.
 Here 'baseline' retains the editor's existing rotary/SwiGLU compile and FP8 pack.
+
+On the pinned stable SM121 runtime, use `--fusion residual-aten --trace` to
+verify one `_aten_gated_residual` launch per `fusion/residual-aten` scope
+(two scopes per block, 68 for the official checkpoint). In the editor, use
+`--fp8-fusion residual-aten` instead of `--fp8-fusion residual`. For a comparison
+against all six deployed fusions, use the same five other regions in both arms
+and call `trace_regions` and `check_kernel_trace` with each arm's activation
+counts. The standalone CLI uses no extra fusions in A.
 """
 
 import argparse
@@ -47,7 +55,9 @@ def trace_regions(pipe, regions):
       stack.enter_context(patch.object(obj, attr, mark(getattr(obj, attr), name)))
 
     for block in pipe.conditional_transformer.layers:
-      if "residual" in regions:
+      if "residual-aten" in regions:
+        instrument(block, "_add_gated_residual", "residual-aten")
+      elif "residual" in regions:
         instrument(block, "_add_gated_residual", "residual")
       if "qk" in regions:
         instrument(block.attention, "_normalize_and_rotate", "qk")
@@ -121,18 +131,24 @@ def check_kernel_trace(path, counts):
         f"{region}: expected {expected} GPU kernel(s), recorded {[k['name'] for k in actual]}"
       )
     # A launch count alone also accepts an unfused pack or an unrelated copy.
-    required_pack = {"swiglu-pack": "_pack_rows", "norm-pack": "_pack_modulated_rows"}
-    if region in required_pack and not any(
-      required_pack[region] == k["name"] for k in actual
+    required_kernel = {
+      "swiglu-pack": "_pack_rows",
+      "norm-pack": "_pack_modulated_rows",
+      "residual-aten": "_aten_gated_residual",
+    }.get(region)
+    if required_kernel is not None and not any(
+      required_kernel == k["name"] for k in actual
     ):
-      raise ValueError(f"{region}: missing {required_pack[region]} kernel")
+      raise ValueError(f"{region}: missing {required_kernel} kernel")
     observed[region] += 1
     names[region].update(k["name"] for k in actual)
   if observed.keys() != counts.keys():
     raise ValueError(f"Missing fusion scopes: {observed} vs {counts}")
   for name, n in counts.items():
     # Both frozen one-step fixtures encode once and decode a preview and final.
-    expected_calls = 79 if name == "vae" else n * (2 if name == "residual" else 1)
+    expected_calls = (
+      79 if name == "vae" else n * (2 if name in ("residual", "residual-aten") else 1)
+    )
     if observed[name] != expected_calls:
       raise ValueError(
         f"Wrong invocation count for {name}: {observed[name]} for {n} sites"
