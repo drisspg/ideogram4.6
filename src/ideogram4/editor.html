@@ -35,6 +35,13 @@ summary { font-size:13px; color:var(--muted); font-weight:650 } details { margin
 <div class="input-tools" id="referenceTools" hidden><img id="referencePreview" alt=""><span class="meta" id="referenceMeta"></span><button class="button" id="clearReference" type="button">Clear Image 2</button></div>
 <p class="hint" id="imageHint">Still PNG or JPEG · Oversized images are resized in your browser before upload. Your original is unchanged. Transparent pixels are composited on white.</p>
 <label for="prompt">Edit instruction</label><textarea id="prompt" placeholder="Turn the afternoon light into a warm sunset…" aria-describedby="promptHint" required></textarea><p class="hint" id="promptHint">Up to 4,096 characters.</p>
+<details id="promptGuide"><summary>Prompt guide · how to refer to your images</summary>
+<p><strong>Image 1 is the photo you’re editing.</strong> Image 2 is an optional reference. Name what to take from Image 2, where it belongs in Image 1, and what to leave alone. Use left and right as you see them on screen.</p>
+<p><strong>Transfer a dress:</strong> “In Image 1, dress the woman on the right in the dress from Image 2. Keep her face and pose, the person on the left, and the background unchanged.”</p>
+<p><strong>Match two outfits:</strong> “In Image 1, give the person on the left the outfit worn by the person on the left in Image 2. Give the person on the right the outfit worn by the person on the right in Image 2. Keep both people’s faces and poses from Image 1.”</p>
+<p><strong>With just Image 1:</strong> Try changing a color, adding or removing an object, or adjusting the light. For example: “Turn the blue jacket in Image 1 forest green. Keep the denim texture and the lettering.”</p>
+<p>If the model mixes up two changes, try one at a time. Choose <strong>Edit this result</strong> to make that version your new Image 1 before the next instruction.</p>
+</details>
 <details><summary>Advanced</summary>
 <div id="precisionSettings" hidden>
 <label for="precision">Denoiser precision</label><select id="precision" aria-describedby="precisionHint precisionStatus"><option value="fp8">FP8</option><option value="nvfp4">NVFP4</option><option value="mxfp8">MXFP8</option><option value="bf16">BF16</option></select>
