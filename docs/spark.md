@@ -68,7 +68,7 @@ FlexGEMM with the QuACK backend for the four measured large FP8 projection
 shapes. It multiplies the FP32 accumulator by the activation-row and
 weight-column scales *before* storing BF16. The editor does not run this
 expression eagerly: an eager FP8 intermediate would change the answer.
-Short sequences and untested shapes retain `torch._scaled_mm`.
+Short sequences and unsupported feature widths retain `torch._scaled_mm`. The large-row selector covers 4,096 through 24,576 rows; the checked-in reproduction sweep stops at 12,033, so the upper end is extrapolated.
 
 `IDEOGRAM_FP8_BACKEND=auto` (default) uses PyTorch on other builds. To
 compare on Spark, select `flex`, `quack` (standalone pinned `.[quack]`), or
@@ -94,7 +94,8 @@ To launch manually from the checkout:
 
 ```bash
 uv pip install --python .venv/bin/python -e '.[editor]'
-gpu-run --no-wait 0 -- .venv/bin/python -m ideogram4.editor
+.venv/bin/hf download ideogram-ai/Ideogram-4.6-dev-fp8 --revision ba43c51b4e8d93cf5f191205be0aa7b4a4dd4e72
+HF_HUB_OFFLINE=1 gpu-run --no-wait 0 -- .venv/bin/python -m ideogram4.editor
 ```
 
 The default listen address is loopback. On the laptop, forward the port with
@@ -191,7 +192,7 @@ bitsandbytes inference, not torchao conversion. `--compile-model` is a separate
 opt-in; the first call pays compilation costs.
 
 For repeatable comparisons, download the selected checkpoint once
-(`.venv/bin/hf download REPO_ID`), then set `HF_HUB_OFFLINE=1`. Keep the
+(`.venv/bin/hf download REPO_ID --revision COMMIT_SHA`), then set `HF_HUB_OFFLINE=1`. Keep the
 checkpoint, prompt, dimensions, seed and number of reference images fixed.
 Use a long-lived pipeline for repeated generations: re-running the CLI starts
 a new Python process each time.
