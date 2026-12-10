@@ -48,9 +48,9 @@ def trace_regions(pipe, regions):
 
     for block in pipe.conditional_transformer.layers:
       if "residual" in regions:
-        instrument(block, "norm_gated_residual", "residual")
+        instrument(block, "_add_gated_residual", "residual")
       if "qk" in regions:
-        instrument(block.attention, "norm_qk_rotary", "qk")
+        instrument(block.attention, "_normalize_and_rotate", "qk")
     if "text" in regions:
       for module in pipe.text_encoder.language_model.modules():
         target = getattr(module, "_compiled_dequant", None)
@@ -115,7 +115,7 @@ def check_kernel_trace(path, counts):
     }
     actual = [k for corr in ids for k in launches[corr]]
     # Norm-pack retains native RMSNorm and fuses its modulation and pack.
-    expected = 2 if region == "norm-pack" else 1
+    expected = {"norm-pack": 2, "residual": 2, "qk": 4}.get(region, 1)
     if len(actual) != expected:
       raise ValueError(
         f"{region}: expected {expected} GPU kernel(s), recorded {[k['name'] for k in actual]}"

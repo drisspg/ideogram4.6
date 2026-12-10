@@ -25,6 +25,10 @@ from ideogram4.constants import (
 if TYPE_CHECKING:
   from ideogram4.checkpoint_fp8 import PackedFP8Rows
 
+  _Rotary = Callable[
+    [torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
+    tuple[torch.Tensor, torch.Tensor],
+  ]
   _NormPacker = Callable[
     [torch.Tensor, torch.Tensor, torch.Tensor, float], PackedFP8Rows | None
   ]
@@ -74,29 +78,10 @@ def _apply_rotary_pos_emb(
   return q_embed, k_embed
 
 
-def _rmsnorm_qk_rotary(
-  q: torch.Tensor,
-  k: torch.Tensor,
-  q_weight: torch.Tensor,
-  k_weight: torch.Tensor,
-  cos: torch.Tensor,
-  sin: torch.Tensor,
-  q_eps: float,
-  k_eps: float,
-) -> tuple[torch.Tensor, torch.Tensor]:
-  q = F.rms_norm(q, q_weight.shape, q_weight, q_eps).transpose(1, 2)
-  k = F.rms_norm(k, k_weight.shape, k_weight, k_eps).transpose(1, 2)
-  return _apply_rotary_pos_emb(q, k, cos, sin)
-
-
-def _rmsnorm_gated_residual(
-  residual: torch.Tensor,
-  gate: torch.Tensor,
-  branch: torch.Tensor,
-  weight: torch.Tensor,
-  eps: float,
+def _gated_residual(
+  residual: torch.Tensor, gate: torch.Tensor, normalized: torch.Tensor
 ) -> torch.Tensor:
-  return residual + gate * F.rms_norm(branch, weight.shape, weight, eps)
+  return residual + gate * normalized
 
 
 def _supports_denoiser_fusion(x: torch.Tensor) -> bool:
@@ -195,23 +180,8 @@ class Ideogram4_6Attention(nn.Module):
     self.hidden_size = hidden_size
     self.num_heads = num_heads
     self.head_dim = hidden_size // num_heads
-    self.apply_rotary = _apply_rotary_pos_emb
-    self.norm_qk_rotary: (
-      Callable[
-        [
-          torch.Tensor,
-          torch.Tensor,
-          torch.Tensor,
-          torch.Tensor,
-          torch.Tensor,
-          torch.Tensor,
-          float,
-          float,
-        ],
-        tuple[torch.Tensor, torch.Tensor],
-      ]
-      | None
-    ) = None
+    self.apply_rotary: _Rotary = _apply_rotary_pos_emb
+    self.packed_qk_rotary: _Rotary | None = None
 
     self.qkv = nn.Linear(hidden_size, hidden_size * 3, bias=False)
     self.norm_q = Ideogram4_6RMSNorm(self.head_dim, eps=eps)
@@ -228,25 +198,8 @@ class Ideogram4_6Attention(nn.Module):
     qkv = self.qkv(x)
     batch_size, seq_len, _ = qkv.shape
     qkv = qkv.view(batch_size, seq_len, 3, self.num_heads, self.head_dim)
-    q, k, v = qkv.unbind(dim=2)
-
-    # SDPA expects (B, num_heads, L, head_dim).
-    if self.norm_qk_rotary is not None and _supports_denoiser_fusion(q):
-      q, k = self.norm_qk_rotary(
-        q,
-        k,
-        self.norm_q.weight,
-        self.norm_k.weight,
-        cos,
-        sin,
-        self.norm_q.eps,
-        self.norm_k.eps,
-      )
-    else:
-      q = self.norm_q(q).transpose(1, 2)
-      k = self.norm_k(k).transpose(1, 2)
-      q, k = self.apply_rotary(q, k, cos, sin)
-    v = v.transpose(1, 2)
+    q, k = self._normalize_and_rotate(qkv, cos, sin)
+    v = qkv.select(2, 2).transpose(1, 2)
 
     # Block-diagonal mask from segment ids: (B, 1, L, L), True = attend.
     attn_mask = None
@@ -256,6 +209,20 @@ class Ideogram4_6Attention(nn.Module):
     out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
     out = out.transpose(1, 2).reshape(batch_size, seq_len, self.hidden_size)
     return self.o(out)
+
+  def _normalize_and_rotate(
+    self, qkv: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor
+  ) -> tuple[torch.Tensor, torch.Tensor]:
+    rotary = self.apply_rotary
+    if self.packed_qk_rotary is not None and _supports_denoiser_fusion(qkv):
+      # Native RMSNorm otherwise copies these two strided inputs separately.
+      q, k = qkv[:, :, :2].movedim(2, 0).contiguous().unbind(0)
+      rotary = self.packed_qk_rotary
+    else:
+      q, k, _ = qkv.unbind(2)
+    q = self.norm_q(q).transpose(1, 2)
+    k = self.norm_k(k).transpose(1, 2)
+    return rotary(q, k, cos, sin)
 
 
 def _silu_mul(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
@@ -310,11 +277,8 @@ class Ideogram4_6TransformerBlock(nn.Module):
     self.pack_mlp_input: _NormPacker | None = None
 
     self.adaln_modulation = nn.Linear(adanln_dim, 4 * hidden_size, bias=True)
-    self.norm_gated_residual: (
-      Callable[
-        [torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float], torch.Tensor
-      ]
-      | None
+    self.gated_residual: (
+      Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor] | None
     ) = None
 
   def _add_gated_residual(
@@ -324,9 +288,11 @@ class Ideogram4_6TransformerBlock(nn.Module):
     branch: torch.Tensor,
     norm: Ideogram4_6RMSNorm,
   ) -> torch.Tensor:
-    if self.norm_gated_residual is not None and _supports_denoiser_fusion(branch):
-      return self.norm_gated_residual(residual, gate, branch, norm.weight, norm.eps)
-    return residual + gate * norm(branch)
+    # Keep the native weighted reduction and its BF16 rounding boundary.
+    normalized = norm(branch)
+    if self.gated_residual is not None and _supports_denoiser_fusion(branch):
+      return self.gated_residual(residual, gate, normalized)
+    return _gated_residual(residual, gate, normalized)
 
   def forward(
     self,
@@ -473,21 +439,21 @@ class Ideogram4_6Transformer(nn.Module):
   ) -> None:
     """Opt in to experimental NVIDIA CUDA fusion for this transformer only.
 
-    Activations are additive. Q/K fusion replaces the rotary-only path when both
-    are enabled; neither option changes the SwiGLU or projection paths. Other
-    devices retain their existing paths.
+    Merge the residual gate multiply/add or pack strided Q/K together before
+    native normalization and compiled rotary. Neither option changes the
+    SwiGLU or projection paths. Other devices retain their existing paths.
     """
     if not (gated_residual or qk_rotary):
       return
     compile_pointwise = _pointwise_compiler()
-    residual = compile_pointwise(_rmsnorm_gated_residual) if gated_residual else None
-    rotary = compile_pointwise(_rmsnorm_qk_rotary) if qk_rotary else None
+    residual = compile_pointwise(_gated_residual) if gated_residual else None
+    rotary = compile_pointwise(_apply_rotary_pos_emb) if qk_rotary else None
     for layer in self.layers:
       assert isinstance(layer, Ideogram4_6TransformerBlock)
       if residual is not None:
-        layer.norm_gated_residual = residual
+        layer.gated_residual = residual
       if rotary is not None:
-        layer.attention.norm_qk_rotary = rotary
+        layer.attention.packed_qk_rotary = rotary
 
   def prepare_conditioning(
     self,

@@ -49,8 +49,7 @@ def test_activation_is_local_and_composes_with_existing_pointwise(
     assert kwargs["fullgraph"] and kwargs["options"]["emulate_precision_casts"]
 
     def wrap(fn):
-      compiled[fn.__name__] = Mock(wraps=fn)
-      return compiled[fn.__name__]
+      return compiled.setdefault(fn.__name__, Mock(wraps=fn))
 
     return wrap
 
@@ -73,11 +72,11 @@ def test_activation_is_local_and_composes_with_existing_pointwise(
   )
   expected_calls = {}
   if supports_cuda_fusion:
-    expected_calls.update(_apply_rotary_pos_emb=int(not qk_rotary), _silu_mul=1)
+    expected_calls.update(_apply_rotary_pos_emb=1, _silu_mul=1)
+  elif qk_rotary:
+    expected_calls["_apply_rotary_pos_emb"] = 0
   if gated_residual:
-    expected_calls["_rmsnorm_gated_residual"] = 2 * supports_cuda_fusion
-  if qk_rotary:
-    expected_calls["_rmsnorm_qk_rotary"] = int(supports_cuda_fusion)
+    expected_calls["_gated_residual"] = 2 * supports_cuda_fusion
   assert {name: fn.call_count for name, fn in compiled.items()} == expected_calls
 
 
@@ -144,9 +143,10 @@ def test_cuda_rmsnorm_gated_residual(
   generator = cuda_generator()
   model = small_denoiser()
   model.enable_denoiser_fusion(gated_residual=True)
-  fused = model.layers[0].norm_gated_residual
+  block = model.layers[0]
   branch = norm_samples(shape, dtype, generator)
-  weight = integer_samples((shape[-1],), dtype, generator) / 8
+  norm = modeling.Ideogram4_6RMSNorm(shape[-1], eps).to(branch)
+  weight = norm.weight.copy_(integer_samples((shape[-1],), dtype, generator) / 8)
   gate_shape = shape if token_gate else (shape[0], 1, shape[-1])
   gate = integer_samples(gate_shape, dtype, generator) / 16 + 1 / 256
   eager_product = gate * F.rms_norm(branch, weight.shape, weight, eps)
@@ -154,7 +154,7 @@ def test_cuda_rmsnorm_gated_residual(
   residual = integer_samples(shape, dtype, generator) / 4
   residual[:, 0] = -eager_product[:, 0]  # Detect loss of the eager product rounding.
   assert_region_output(
-    fused(residual, gate, branch, weight, eps),
+    block._add_gated_residual(residual, gate, branch, norm),
     residual + eager_product,
     (residual.double() + staged_product.double()).to(dtype),
   )
@@ -176,16 +176,20 @@ def test_cuda_qk_norm_rotary_on_strided_qkv_views(
   generator = cuda_generator()
   model = small_denoiser()
   model.enable_denoiser_fusion(qk_rotary=True)
-  fused = model.layers[0].attention.norm_qk_rotary
   b, length, heads, dim = shape
   qkv = norm_samples((b, length, 3, heads, dim), dtype, generator) / 16
+  attn = model.layers[0].attention
+  attn.norm_q = modeling.Ideogram4_6RMSNorm(dim, epsilons[0]).to(qkv)
+  attn.norm_k = modeling.Ideogram4_6RMSNorm(dim, epsilons[1]).to(qkv)
   q, k, _ = qkv.unbind(2)
   assert not q.is_contiguous() and k.storage_offset() != 0
   q_weight, k_weight = integer_samples((2, dim), dtype, generator) / 8
   angles = torch.randn((b, length, dim // 2), device="cuda", generator=generator)
   angles = torch.cat((angles, angles), dim=-1)
   cos, sin = angles.cos().to(dtype), angles.sin().to(dtype)
-  actual = fused(q, k, q_weight, k_weight, cos, sin, *epsilons)
+  attn.norm_q.weight.copy_(q_weight)
+  attn.norm_k.weight.copy_(k_weight)
+  actual = attn._normalize_and_rotate(qkv, cos, sin)
   col = torch.arange(dim, device="cuda")
   rotated_col = (col + dim // 2) % dim
   sign = torch.where(col < dim // 2, -1, 1)
@@ -197,3 +201,48 @@ def test_cuda_qk_norm_rotary_on_strided_qkv_views(
     first = (staged * cos[:, None].double()).to(dtype)
     second = (staged[..., rotated_col] * sign * sin[:, None].double()).to(dtype)
     assert_region_output(out, eager, (first.double() + second.double()).to(dtype))
+
+
+@cuda_fusion
+@torch.inference_mode()
+def test_cuda_real_width_candidates_match_production_on_noninteger_rows() -> None:
+  generator = cuda_generator()
+  dtype = torch.bfloat16
+  b, length, heads, dim = 1, 317, 18, 256
+  width = heads * dim
+
+  def sample(*shape: int) -> torch.Tensor:
+    return torch.randn(shape, device="cuda", generator=generator).to(dtype)
+
+  # Only the norms and rotary are needed, not the production-width GEMMs.
+  model = small_denoiser().to(device="cuda", dtype=dtype)
+  block = model.layers[0]
+  attn = block.attention
+  attn.norm_q = modeling.Ideogram4_6RMSNorm(dim, 1e-5).to(device="cuda", dtype=dtype)
+  attn.norm_k = copy.deepcopy(attn.norm_q)
+  attn.norm_q.weight.copy_(sample(dim))
+  attn.norm_k.weight.copy_(sample(dim))
+  norm = modeling.Ideogram4_6RMSNorm(width, 1e-5).to(device="cuda", dtype=dtype)
+  norm.weight.copy_(sample(width))
+  branch, residual = sample(b, length, width), sample(b, length, width)
+  gate = sample(b, 1, width).tanh()
+  qkv = sample(b, length, 3, heads, dim)
+  angles = sample(b, length, dim // 2).float().repeat(1, 1, 2)
+  cos, sin = angles.cos().to(dtype), angles.sin().to(dtype)
+
+  model.compile_pointwise()
+  q, k, _ = qkv.unbind(2)
+  expected_qk = attn.apply_rotary(
+    attn.norm_q(q).transpose(1, 2), attn.norm_k(k).transpose(1, 2), cos, sin
+  )
+  expected_residual = residual + gate * norm(branch)
+  model.enable_denoiser_fusion(gated_residual=True, qk_rotary=True)
+  torch.testing.assert_close(
+    attn._normalize_and_rotate(qkv, cos, sin), expected_qk, rtol=0, atol=0
+  )
+  torch.testing.assert_close(
+    block._add_gated_residual(residual, gate, branch, norm),
+    expected_residual,
+    rtol=0,
+    atol=0,
+  )
