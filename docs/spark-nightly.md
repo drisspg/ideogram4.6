@@ -49,6 +49,13 @@ no `PYTHONPATH` or `LD_LIBRARY_PATH` is needed. To select FlexGEMM when the
 backend selector is present, use `Environment=IDEOGRAM_FP8_BACKEND=auto` (or
 `flex` to require it). This overrides the existing legacy QuACK opt-in.
 
-Bitsandbytes 0.49.2 has no CUDA 13.2 binary; neither official encoder uses its
-CUDA path, so don't add a BNB override for the editor. An optional external BNB
-checkpoint or other BNB CUDA workload needs separate compatibility validation.
+Bitsandbytes 0.49.2 ships a CUDA 13.0 binary, not a CUDA 13.2 binary.
+Set `BNB_CUDA_VERSION=130` on this pinned stack. The editor's official FP8 and
+BF16-derived modes do not use BNB kernels, but two NF4 regression tests need
+the override. With it the full nightly suite passed (251 tests).
+
+A stable-to-nightly migration check on two 12-step edits found final RGB mean
+absolute differences of 0.155/255 for a red denim jacket and 1.180/255 for a
+blue cube. Both preserved the requested edit on visual review. This is not a
+bitwise equivalence claim across PyTorch versions; on the same nightly the
+jacket matched direct QuACK at all six saved stages.
