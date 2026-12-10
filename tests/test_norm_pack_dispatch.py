@@ -29,7 +29,9 @@ def test_norm_pack_feeds_qkv_and_shared_mlp_inputs(
 ) -> None:
   with torch.random.fork_rng(devices=[]):
     torch.manual_seed(42)
-    block = Ideogram4_6TransformerBlock(16, 32, 2, 1e-5, 8).bfloat16()
+    block = Ideogram4_6TransformerBlock(16, 32, 2, 0.125, 8).bfloat16()
+    block.attention_norm1.weight.uniform_(0.5, 1.5)
+    block.ffn_norm1.weight.uniform_(0.5, 1.5)
     block.attention.qkv = checkpoint_linear(block.attention.qkv)
     block.feed_forward.w1 = checkpoint_linear(block.feed_forward.w1)
     block.feed_forward.w3 = checkpoint_linear(block.feed_forward.w3)

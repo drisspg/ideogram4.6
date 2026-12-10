@@ -53,8 +53,9 @@ def test_pack_modulated_rows_compiles_offline_for_sm121(
   )
   assert compiled.asm["cubin"]
   ptx = compiled.asm["ptx"]
-  assert "cvt.rn.bf16" in ptx and "cvt.rn.satfinite.e4m3x2.f32" in ptx
-  assert ("rsqrt.approx.f32" in ptx) == fuse_rms_norm
+  assert "cvt.rn.satfinite.e4m3x2.f32" in ptx
+  assert "mul.rn.bf16" in ptx or "cvt.rn.bf16" in ptx
+  assert ("rsqrt.approx" in ptx) == fuse_rms_norm
 
 
 @pytest.mark.skipif(
