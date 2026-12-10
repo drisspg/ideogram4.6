@@ -85,8 +85,10 @@ def cache(tmp_path, monkeypatch):
 def service(cache, monkeypatch):
   monkeypatch.setattr(torch.version, "cuda", "synthetic")
   monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+  monkeypatch.setattr(torch.cuda, "is_initialized", lambda: False)
   monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device=None: (12, 1))
   monkeypatch.setattr(torch.utils._triton, "has_triton_package", lambda: True)
+  monkeypatch.setattr("torch._inductor.list_options", lambda: ["strict_pointwise"])
   live = weakref.WeakSet()
   loaded, rendered, rendered_fusions = [], [], []
   loading, resume = threading.Event(), threading.Event()
@@ -209,7 +211,14 @@ def test_switch_official_weights_and_denoiser_compute(service, cache):
     assert not any(service.rendered_fusions)
 
 
-def test_fp8_fusion_flags_only_activate_requested_regions_on_fp8_loads(service):
+@pytest.mark.parametrize("stable", [False, True], ids=["strict-inductor", "stable"])
+def test_fp8_fusion_flags_only_activate_requested_regions_on_fp8_loads(
+  service, monkeypatch, stable
+):
+  if stable:
+    monkeypatch.setattr("torch._inductor.list_options", lambda: [])
+    monkeypatch.setattr(torch, "__version__", "2.12.0+cu130")
+    monkeypatch.setattr(torch.version, "cuda", "13.0")
   with service.start(
     "--precision", "bf16", "--fp8-fusion", "vae", "--fp8-fusion", "text"
   ) as client:
@@ -243,6 +252,30 @@ def test_fp8_fusion_rejects_unsupported_runtime_before_evicting(
     assert not client.get("/api/health").json()["precisions"]["fp8"]["available"]
     failure = last_event(edit(client, "fp8"))
     assert failure["type"] == "error" and missing in failure["message"]
+    assert last_event(edit(client))["type"] == "result"
+    assert service.loaded == ["bf16"]
+
+
+@pytest.mark.parametrize(
+  ("version", "cuda"),
+  [
+    pytest.param("2.12.1+cu130", "13.0", id="unvalidated-torch-version"),
+    pytest.param("2.12.0+cu128", "12.8", id="unvalidated-cuda-version"),
+  ],
+)
+def test_vae_fusion_rejects_unsupported_build_before_evicting(
+  service, monkeypatch, version, cuda
+):
+  monkeypatch.setattr("torch._inductor.list_options", lambda: [])
+  monkeypatch.setattr(torch, "__version__", version)
+  monkeypatch.setattr(torch.version, "cuda", cuda)
+  with service.start("--precision", "bf16", "--fp8-fusion", "vae") as client:
+    health = client.get("/api/health").json()
+    assert (
+      health["precision"] == "bf16" and not health["precisions"]["fp8"]["available"]
+    )
+    failure = last_event(edit(client, "fp8"))
+    assert failure["type"] == "error" and "strict_pointwise" in failure["message"]
     assert last_event(edit(client))["type"] == "result"
     assert service.loaded == ["bf16"]
 
@@ -373,6 +406,19 @@ def test_unsupported_gpu_does_not_evict_running_model(
     assert failure["type"] == "error" and minimum in failure["message"]
     assert client.get("/api/health").json()["precision"] == default
     assert service.loaded == [default]
+
+
+def test_bf16_requires_accessible_cuda_before_evicting(service, monkeypatch):
+  with service.start() as client:
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    health = client.get("/api/health").json()
+    assert (
+      health["precision"] == "fp8" and not health["precisions"]["bf16"]["available"]
+    )
+    failure = last_event(edit(client, "bf16"))
+    assert failure["type"] == "error" and "CUDA" in failure["message"]
+    assert last_event(edit(client))["type"] == "result"
+    assert service.loaded == ["fp8"]
 
 
 def test_default_out_of_memory_does_not_block_smaller_profile(service, monkeypatch):

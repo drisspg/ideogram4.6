@@ -230,6 +230,8 @@ class EditorModels:
   precision: str | None = field(default=None, init=False)
 
   def resolve(self, kind: str) -> Path:
+    if kind == "bf16" and not torch.cuda.is_available():
+      raise ValueError("BF16 needs an accessible CUDA device.")
     if kind == "fp8" and not (
       torch.version.cuda is not None
       and torch.cuda.is_available()

@@ -6,6 +6,7 @@ import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Literal
 
 import torch
 from einops import rearrange
@@ -342,6 +343,17 @@ def _supports_compiled_swish(device: torch.device) -> bool:
   )
 
 
+def compiled_vae_swish_backend() -> Literal["inductor", "triton"] | None:
+  """Select the validated swish backend for this build without probing CUDA."""
+  from torch._inductor import list_options
+
+  if "strict_pointwise" in list_options():
+    return "inductor"
+  if torch.__version__.split("+", 1)[0] == "2.12.0" and torch.version.cuda == "13.0":
+    return "triton"
+  return None
+
+
 def enable_compiled_vae_swish(model: nn.Module) -> int:
   """Opt a loaded VAE into compiled BF16 swish; return the enabled module count.
 
@@ -353,9 +365,8 @@ def enable_compiled_vae_swish(model: nn.Module) -> int:
   if not blocks or param is None or not _supports_compiled_swish(param.device):
     return 0
   device = param.device
-  from torch._inductor import list_options
-
-  if "strict_pointwise" in list_options():
+  backend = compiled_vae_swish_backend()
+  if backend == "inductor":
     # Strict CUDA sigmoid math plus the eager rounding between sigmoid and multiply.
     compiled = torch.compile(
       swish,
@@ -363,7 +374,7 @@ def enable_compiled_vae_swish(model: nn.Module) -> int:
       fullgraph=True,
       options={"strict_pointwise": True, "emulate_precision_casts": True},
     )
-  elif torch.__version__.split("+", 1)[0] == "2.12.0" and torch.version.cuda == "13.0":
+  elif backend == "triton":
     # This kernel mirrors the eager CUDA math in the 2.12.0+cu130 wheel.
     from .vae_swish import fused_bf16_swish
 

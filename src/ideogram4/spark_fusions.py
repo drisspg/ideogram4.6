@@ -31,6 +31,10 @@ def require_spark_fusions(regions: Set[str], device: torch.device) -> None:
     or not _triton.has_triton_package()
   ):
     raise ValueError("Spark FP8 fusions require NVIDIA CUDA SM121 with Triton.")
+  if "vae" in regions and autoencoder.compiled_vae_swish_backend() is None:
+    raise ValueError(
+      "Spark FP8 VAE fusion requires Inductor with strict_pointwise or PyTorch 2.12.0+cu130."
+    )
 
 
 def activate_spark_fusions(
