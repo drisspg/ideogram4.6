@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
+from types import MethodType
 from typing import TYPE_CHECKING, Literal
 
 import torch
@@ -298,7 +299,14 @@ class Ideogram4_6TransformerBlock(nn.Module):
     if (
       self.aten_gated_residual is not None
       and type(norm) is Ideogram4_6RMSNorm
-      and "forward" not in vars(norm)
+      and (
+        "forward" not in vars(norm)
+        or (
+          isinstance(forward := norm.forward, MethodType)
+          and forward.__self__ is norm
+          and forward.__func__ is Ideogram4_6RMSNorm.forward
+        )
+      )
       and not (
         norm._forward_pre_hooks
         or norm._forward_hooks

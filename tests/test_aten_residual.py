@@ -212,6 +212,10 @@ def test_aten_residual_respects_replaced_norm_forward(residual_pipeline, monkeyp
   actual = block._add_gated_residual(torch.zeros_like(x), x, x, norm)
   torch.testing.assert_close(actual, norm(x), rtol=0, atol=0)
   launch.assert_not_called()
+  # On detach Accelerate assigns the original bound method back to the instance.
+  monkeypatch.setattr(norm, "forward", original)
+  block._add_gated_residual(torch.zeros_like(x), x, x, norm)
+  launch.assert_called_once()
 
 
 @pytest.mark.parametrize("hook_scope", ["local", "global"])
