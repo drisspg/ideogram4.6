@@ -1,6 +1,21 @@
 # Spark FP8 vertical fusion: real edit trace
 
-The opt-in **text dequant + VAE swish + SwiGLU pack + norm pack** bundle removed **719 of 4,981 CUDA kernel launches (14.4%)** from a one-step balcony edit. Its preview, raw decode and final image matched the baseline RGB exactly. In separate unprofiled 12-step edits, median latency was **7.1% lower on balcony** and **9.6% lower on the jacket holdout**, one ABBA set per case. These results do not support enabling residual or Q/K fusion or generalizing to other PyTorch builds.
+The Spark LAN editor uses six FP8 fusion regions on its stable PyTorch 2.12.0+cu130 runtime. On the two measured edits this cut end-to-end latency by **9.4–10.1%** without changing any preview, raw decode or final RGB. A one-step balcony trace recorded **4,984 → 4,163** actual CUDA kernels. Other precision modes and the CLI defaults are unchanged.
+
+| Stable runtime, 12 steps | Baseline samples (s) | Fused samples (s) | Median latency reduction |
+|---|---|---|---:|
+| Balcony, 1024×1280 | 18.263, 18.203 | 16.511, 16.521 | 9.4% |
+| Jacket holdout, 512×512 | 3.546, 3.543 | 3.186, 3.186 | 10.1% |
+
+Each row is one warmed ABBA set on the same fixture, precision and runtime, including preview/final encoding. After restart, the live HTTP endpoint returned four JPEG previews and the final PNG byte-for-byte identical to the encoded baseline on **both** fixtures. These two edits are not a general latency guarantee.
+
+The selected version keeps weighted RMSNorm native. It combines the two Q/K copies before native normalization and rotary, and fuses the residual gate multiply/add after native normalization. This removes another 34 + 68 launches relative to the four-region experiment below. Stable lacks nightly Inductor’s strict sigmoid option, so its VAE uses an SM121 Triton kernel checked against eager across all 65,536 BF16 input bit patterns. Nightly with all six revised regions also matched all RGB stages (balcony 18.266 → 16.437 s; jacket 3.502 → 3.155 s).
+
+To reproduce on the serving stack use `.venv/bin/python`, `IDEOGRAM_FP8_BACKEND=quack` and add `--fusion residual --fusion qk` to the benchmark command below. The editor accepts the same six region names via repeatable `--fp8-fusion` flags. Final stable traces and timing logs are under `~/agent_space/ideogram46-gb10-fp8-trace/six-fusions-stable/`.
+
+## Earlier four-region experiment
+
+The text dequant, VAE swish, SwiGLU pack and norm pack bundle was the first to pass exact-image checks on nightly. The residual and Q/K implementations tested in this first round replaced RMSNorm and were rejected; they are not the revised implementations selected above.
 
 ## Nightly/Flex: one-step balcony trace
 
