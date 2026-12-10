@@ -1,8 +1,8 @@
 """Experimental pre-projection packing for SM121 denoiser blocks.
 
-The conservative path keeps eager weighted RMSNorm, then fuses BF16 scale
-modulation with FP8 row packing. The explicit single-launch experiment replays
-one ATen reduction tree and is not a substitute for other RMSNorm backends.
+Keep eager weighted RMSNorm, then fuse BF16 scale modulation with FP8 row
+packing. The eager call preserves PyTorch's CUDA reduction tree, which can
+change across builds (e.g. ATen vs. vendored QuACK).
 """
 
 import torch
@@ -18,37 +18,13 @@ except ModuleNotFoundError as exc:
 
 # Ideogram4_6TransformerBlock's projection input width.
 _FEATURES = 4608
-# Pin the stable CUDA build; newer builds can dispatch RMSNorm to vendored QuACK.
-_ATEN_RMS_NORM_BUILD = "7661cd9c6b841b62b7f411aa52ec51f05457263b"
 
 
 if triton is not None:
 
-  @triton.jit
-  def _aten_rms_rstd(X, row_offset, valid_row, K: tl.constexpr, EPS):
-    # ATen's vectorized CUDA RMSNorm at K=4608: four warps and vectors of four.
-    # First accumulate each thread's vectors in input order, then reduce within
-    # each warp, then across warps. A flat tl.sum changes the FP32 rounding.
-    threads: tl.constexpr = 128
-    vector: tl.constexpr = 4
-    thread = tl.arange(0, threads)
-    sum_sq = tl.full((threads,), 0, tl.float32)
-    for start in tl.static_range(0, K, threads * vector):
-      for lane in tl.static_range(vector):
-        col = start + thread * vector + lane
-        x = tl.load(X + row_offset + col, valid_row, other=0).to(tl.float32)
-        sum_sq = tl.fma(x, x, sum_sq)
-    for shift in tl.static_range(4, -1, -1):
-      sum_sq = sum_sq + tl.gather(sum_sq, thread ^ (1 << shift), 0)
-    sum_sq = sum_sq + tl.gather(sum_sq, thread ^ 64, 0)
-    sum_sq = sum_sq + tl.gather(sum_sq, thread ^ 32, 0)
-    total = tl.reshape(tl.gather(sum_sq, tl.full((1,), 0, tl.int32), 0), ())
-    return tl.rsqrt(tl.div_rn(total, K) + EPS)
-
-  @triton.jit(do_not_specialize=["M", "TOKENS", "BATCH_STRIDE", "TOKEN_STRIDE", "EPS"])
+  @triton.jit(do_not_specialize=["M", "TOKENS", "BATCH_STRIDE", "TOKEN_STRIDE"])
   def _pack_modulated_rows(
     X,
-    W,
     MOD,
     Q,
     S,
@@ -56,23 +32,16 @@ if triton is not None:
     TOKENS,
     BATCH_STRIDE,
     TOKEN_STRIDE,
-    EPS,
     K: tl.constexpr,
     BLOCK: tl.constexpr,
-    FUSED_RMS: tl.constexpr,
   ):
     row = tl.program_id(0)
     col = tl.arange(0, BLOCK)
-    row_offset = row.to(tl.int64) * K
-    offset = row_offset + col
+    offset = row.to(tl.int64) * K + col
     mod_start = (row // TOKENS).to(tl.int64) * BATCH_STRIDE
     mod_start += (row % TOKENS).to(tl.int64) * TOKEN_STRIDE
     mask = (row < M) & (col < K)
     x = tl.load(X + offset, mask, other=0).to(tl.float32)
-    if FUSED_RMS:
-      rstd = _aten_rms_rstd(X, row_offset, row < M, K, EPS)
-      w = tl.load(W + col, mask, other=0).to(tl.float32)
-      x = ((x * rstd) * w).to(tl.bfloat16).to(tl.float32)
     mod = tl.load(MOD + mod_start + col, mask, other=0).to(tl.float32)
     x = (x * mod).to(tl.bfloat16).to(tl.float32)
     # Same NaN propagation and dequantization arithmetic as the row packer.
@@ -92,7 +61,6 @@ def maybe_pack_norm_fp8(
   eps: float,
   *,
   tensorwise: bool = False,
-  fuse_rms_norm: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor] | None:
   """Pack ``F.rms_norm(x, weight.shape, weight, eps) * modulation`` for rowwise FP8.
 
@@ -100,9 +68,7 @@ def maybe_pack_norm_fp8(
   already-rounded BF16 modulation factor must match x or be [B,1,K],
   with contiguous features. Rows flatten in batch/token order and pad
   to 16. Return None outside this inference-only contract, including on
-  explicit tensorwise requests; the caller owns the fallback. The separate
-  ``fuse_rms_norm`` experiment only accepts the pinned ATen CUDA build,
-  vector-aligned inputs and the denoiser epsilon.
+  explicit tensorwise requests; the caller owns the fallback.
   """
   if (
     tensorwise
@@ -144,26 +110,17 @@ def maybe_pack_norm_fp8(
   ):
     return None
 
-  if fuse_rms_norm and (
-    torch.version.git_version != _ATEN_RMS_NORM_BUILD
-    or eps != 1e-5
-    or x.data_ptr() % 8 != 0
-    or weight.data_ptr() % 8 != 0
-  ):
-    return None
-
   tokens = x.size(-2)
   batch_stride = modulation.stride(0) if x.ndim == 3 else 0
   token_stride = modulation.stride(-2) if modulation.size(-2) != 1 else 0
   rows = x.numel() // _FEATURES
   padded = triton.cdiv(rows, 16) * 16
-  pack_input = x if fuse_rms_norm else F.rms_norm(x, weight.shape, weight, eps)
+  normed = F.rms_norm(x, weight.shape, weight, eps)
   q = torch.empty((padded, _FEATURES), device=x.device, dtype=torch.float8_e4m3fn)
   scale = torch.empty((padded, 1), device=x.device, dtype=torch.float32)
   with torch.cuda.device(x.device):
     _pack_modulated_rows[(padded,)](
-      pack_input,
-      weight,
+      normed,
       modulation,
       q,
       scale,
@@ -171,10 +128,8 @@ def maybe_pack_norm_fp8(
       tokens,
       batch_stride,
       token_stride,
-      eps,
       _FEATURES,
       triton.next_power_of_2(_FEATURES),
-      fuse_rms_norm,
       enable_fp_fusion=False,
     )
   return q, scale

@@ -18,10 +18,7 @@ def test_pack_norm_fp8_falls_back_on_cpu():
   assert maybe_pack_norm_fp8(x, weight, modulation, 1e-5) is None
 
 
-@pytest.mark.parametrize("fuse_rms_norm", [False, True], ids=["partial", "aten-replay"])
-def test_pack_modulated_rows_compiles_offline_for_sm121(
-  tmp_path, monkeypatch, fuse_rms_norm
-):
+def test_pack_modulated_rows_compiles_offline_for_sm121(tmp_path, monkeypatch):
   triton = pytest.importorskip("triton")
   from triton.backends.compiler import GPUTarget
   from triton.compiler import ASTSource
@@ -33,7 +30,6 @@ def test_pack_modulated_rows_compiles_offline_for_sm121(
     _pack_modulated_rows,
     signature={
       "X": "*bf16",
-      "W": "*bf16",
       "MOD": "*bf16",
       "Q": "*fp8e4nv",
       "S": "*fp32",
@@ -41,12 +37,10 @@ def test_pack_modulated_rows_compiles_offline_for_sm121(
       "TOKENS": "i32",
       "BATCH_STRIDE": "i32",
       "TOKEN_STRIDE": "i32",
-      "EPS": "fp32",
       "K": "constexpr",
       "BLOCK": "constexpr",
-      "FUSED_RMS": "constexpr",
     },
-    constexprs={"K": 4608, "BLOCK": 8192, "FUSED_RMS": fuse_rms_norm},
+    constexprs={"K": 4608, "BLOCK": 8192},
   )
   compiled = triton.compile(
     source, target=GPUTarget("cuda", 121, 32), options={"enable_fp_fusion": False}
@@ -55,25 +49,10 @@ def test_pack_modulated_rows_compiles_offline_for_sm121(
   ptx = compiled.asm["ptx"]
   assert "cvt.rn.satfinite.e4m3x2.f32" in ptx
   assert "mul.rn.bf16" in ptx or "cvt.rn.bf16" in ptx
-  assert ("rsqrt.approx" in ptx) == fuse_rms_norm
 
 
 @pytest.mark.skipif(
   os.environ.get("IDEOGRAM_TEST_NORM_FP8_GPU") != "1", reason="explicit SM121 test only"
-)
-@pytest.mark.parametrize(
-  "fuse_rms_norm",
-  [
-    pytest.param(False, id="partial"),
-    pytest.param(
-      True,
-      id="aten-replay",
-      marks=pytest.mark.skipif(
-        os.environ.get("IDEOGRAM_TEST_ATEN_NORM_FP8_GPU") != "1",
-        reason="explicit stable ATen reduction replay test only",
-      ),
-    ),
-  ],
 )
 @pytest.mark.parametrize(
   ("row_shape", "modulation_rows"),
@@ -81,9 +60,7 @@ def test_pack_modulated_rows_compiles_offline_for_sm121(
   ids=["matrix", "samplewise-padded", "production-tokenwise"],
 )
 @torch.inference_mode()
-def test_norm_fp8_matches_eager_pack_and_projection(
-  row_shape, modulation_rows, fuse_rms_norm
-):
+def test_norm_fp8_matches_eager_pack_and_projection(row_shape, modulation_rows):
   assert torch.version.cuda is not None and torch.cuda.is_available()
   device = torch.device("cuda")
   assert torch.cuda.get_device_capability(device) == (12, 1)
@@ -104,17 +81,9 @@ def test_norm_fp8_matches_eager_pack_and_projection(
   m = eager.numel() // k
   ref_q, ref_scale = pack_rows_eager(eager.view(-1, k))
 
-  assert (
-    maybe_pack_norm_fp8(
-      x, weight, modulation, eps, tensorwise=True, fuse_rms_norm=fuse_rms_norm
-    )
-    is None
-  )
-  assert (
-    maybe_pack_norm_fp8(x, weight.float(), modulation, eps, fuse_rms_norm=fuse_rms_norm)
-    is None
-  )
-  actual = maybe_pack_norm_fp8(x, weight, modulation, eps, fuse_rms_norm=fuse_rms_norm)
+  assert maybe_pack_norm_fp8(x, weight, modulation, eps, tensorwise=True) is None
+  assert maybe_pack_norm_fp8(x, weight.float(), modulation, eps) is None
+  actual = maybe_pack_norm_fp8(x, weight, modulation, eps)
   assert actual is not None
   q, scale = actual
   assert q.dtype == torch.float8_e4m3fn and q.stride() == (k, 1)
