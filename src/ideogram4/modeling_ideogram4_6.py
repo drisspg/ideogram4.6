@@ -316,10 +316,9 @@ class Ideogram4_6TransformerBlock(nn.Module):
       # Compiled pointwise ops may discard names; Dynamo cannot trace has_names().
       and (
         torch.compiler.is_compiling()
-        or not (
-          residual.has_names()
-          or gate.has_names()
-          or isinstance(normalized, torch.Tensor) and normalized.has_names()
+        or not any(
+          isinstance(t, torch.Tensor) and t.has_names()
+          for t in (residual, gate, normalized)
         )
       )
     ):
