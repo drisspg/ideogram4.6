@@ -334,43 +334,49 @@ class AutoEncoder(nn.Module):
 
 
 def _supports_compiled_swish(device: torch.device) -> bool:
-  if (
-    device.type != "cuda"
-    or torch.version.cuda is None
-    or not has_triton_package()
-    or torch.cuda.get_device_capability(device) != (12, 1)
-  ):
-    return False
-
-  from torch._inductor import list_options
-
-  return "strict_pointwise" in list_options()
+  return (
+    device.type == "cuda"
+    and torch.version.cuda is not None
+    and has_triton_package()
+    and torch.cuda.get_device_capability(device) == (12, 1)
+  )
 
 
 def enable_compiled_vae_swish(model: nn.Module) -> int:
   """Opt a loaded VAE into compiled BF16 swish; return the enabled module count.
 
-  Only contiguous BF16 activations in no-grad mode on SM121 with strict
-  Inductor pointwise math support use the candidate.
+  Only contiguous BF16 activations in no-grad mode on SM121 use the fast path.
+  Prefer strict Inductor pointwise math when available.
   """
   blocks = [module for module in model.modules() if isinstance(module, _WithSwish)]
   param = next(model.parameters(), None)
   if not blocks or param is None or not _supports_compiled_swish(param.device):
     return 0
   device = param.device
-  # Strict CUDA sigmoid math plus the eager rounding between sigmoid and multiply.
-  compiled = torch.compile(
-    swish,
-    dynamic=True,
-    fullgraph=True,
-    options={"strict_pointwise": True, "emulate_precision_casts": True},
-  )
+  from torch._inductor import list_options
+
+  if "strict_pointwise" in list_options():
+    # Strict CUDA sigmoid math plus the eager rounding between sigmoid and multiply.
+    compiled = torch.compile(
+      swish,
+      dynamic=True,
+      fullgraph=True,
+      options={"strict_pointwise": True, "emulate_precision_casts": True},
+    )
+  elif torch.__version__.split("+", 1)[0] == "2.12.0" and torch.version.cuda == "13.0":
+    # This kernel mirrors the eager CUDA math in the 2.12.0+cu130 wheel.
+    from .vae_swish import fused_bf16_swish
+
+    compiled = fused_bf16_swish
+  else:
+    return 0
 
   def dispatch(x: Tensor) -> Tensor:
     if (
       x.device == device
       and x.dtype == torch.bfloat16
       and x.is_contiguous()
+      and not x.is_neg()
       and not torch.is_grad_enabled()
     ):
       return compiled(x)

@@ -1,9 +1,11 @@
 import os
 from collections.abc import Callable
+from types import SimpleNamespace
 
 import pytest
 import torch
 from torch import Tensor, nn
+from torch._inductor import list_options
 
 from ideogram4 import autoencoder, quantized_loading
 from ideogram4.autoencoder import (
@@ -14,18 +16,13 @@ from ideogram4.autoencoder import (
 from ideogram4.quantized_loading import Fp8Linear, enable_compiled_fp8_dequant
 
 
-@pytest.fixture(
-  params=[
-    "cpu",
-    pytest.param(
-      "cuda",
-      marks=pytest.mark.skipif(
-        os.environ.get("IDEOGRAM_TEST_TEXT_VAE_FUSION_GPU") != "1",
-        reason="explicit SM121 Inductor correctness test only",
-      ),
-    ),
-  ]
+sm121_fusion_test = pytest.mark.skipif(
+  os.environ.get("IDEOGRAM_TEST_TEXT_VAE_FUSION_GPU") != "1",
+  reason="explicit SM121 fusion correctness test only",
 )
+
+
+@pytest.fixture(params=["cpu", pytest.param("cuda", marks=sm121_fusion_test)])
 def compile_device(request, monkeypatch):
   compile_fn = torch.compile
   calls = []
@@ -34,6 +31,7 @@ def compile_device(request, monkeypatch):
     # claiming that a host test validates CUDA lowering.
     monkeypatch.setattr(autoencoder, "_supports_compiled_swish", lambda _: True)
     monkeypatch.setattr(quantized_loading, "_supports_compiled_dequant", lambda _: True)
+    monkeypatch.setattr("torch._inductor.list_options", lambda: ["strict_pointwise"])
     device = torch.device("cpu")
   else:
     device = torch.device("cuda", torch.cuda.current_device())
@@ -52,6 +50,17 @@ def compile_device(request, monkeypatch):
     return run
 
   monkeypatch.setattr(torch, "compile", compile_and_record)
+  if device.type == "cuda" and "strict_pointwise" not in list_options():
+    from ideogram4 import vae_swish
+
+    fused = vae_swish.fused_bf16_swish
+
+    def fused_and_record(x):
+      out = fused(x)
+      calls.append(((x,), out))
+      return out
+
+    monkeypatch.setattr(vae_swish, "fused_bf16_swish", fused_and_record)
   return device, calls
 
 
@@ -161,3 +170,83 @@ def test_vae_encoder_and_decoder_preserve_sigmoid_rounding_and_are_local(
       torch.testing.assert_close(actual, expected, atol=0, rtol=0)
       witnesses += 1
   assert witnesses == 1
+
+  with torch.no_grad():
+    x = image.transpose(-1, -2)
+    assert not x.is_contiguous()
+    torch.testing.assert_close(model.encoder.swish(x), x * x.sigmoid(), atol=0, rtol=0)
+    x = image.float()
+    torch.testing.assert_close(model.encoder.swish(x), x * x.sigmoid(), atol=0, rtol=0)
+    x = torch._neg_view(image)
+    torch.testing.assert_close(model.encoder.swish(x), x * x.sigmoid(), atol=0, rtol=0)
+
+  x = image.clone().requires_grad_()
+  actual_grad = torch.autograd.grad(model.encoder.swish(x).sum(), x)[0]
+  eager_grad = torch.autograd.grad((x * x.sigmoid()).sum(), x)[0]
+  torch.testing.assert_close(actual_grad, eager_grad, atol=0, rtol=0)
+  assert len(calls) == 16
+
+
+@pytest.mark.parametrize(
+  ("version", "capability", "enabled"),
+  [
+    pytest.param("2.12.0+cu130", (12, 1), 9, id="stable-sm121"),
+    pytest.param("2.11.0+cu130", (12, 1), 0, id="unsupported-torch"),
+    pytest.param("2.12.0+cu130", (12, 0), 0, id="unsupported-device"),
+  ],
+)
+def test_vae_swish_without_strict_inductor_respects_runtime_support(
+  monkeypatch, version, capability, enabled
+):
+  pytest.importorskip("triton")
+
+  def unexpected_compile(*args, **kwargs):
+    pytest.fail("torch.compile must not be used without strict_pointwise")
+
+  monkeypatch.setattr(torch, "compile", unexpected_compile)
+  monkeypatch.setattr(torch, "__version__", version)
+  monkeypatch.setattr(torch.version, "cuda", "13.0")
+  monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _: capability)
+  monkeypatch.setattr("torch._inductor.list_options", lambda: [])
+  model = _tiny_vae(torch.device("cpu"))
+  param = SimpleNamespace(device=torch.device("cuda", 0))
+  monkeypatch.setattr(model, "parameters", lambda: iter([param]))
+  assert enable_compiled_vae_swish(model) == enabled
+
+
+@sm121_fusion_test
+@pytest.mark.parametrize("offset", [0, 1], ids=["aligned", "misaligned-with-tail"])
+@torch.no_grad()
+def test_stable_vae_swish_matches_every_bf16_bit_pattern(offset, monkeypatch):
+  if "strict_pointwise" in list_options():
+    pytest.skip("the stable swish path requires PyTorch without strict_pointwise")
+
+  def unexpected_compile(*args, **kwargs):
+    pytest.fail("stable VAE swish must not attempt to use torch.compile")
+
+  monkeypatch.setattr(torch, "compile", unexpected_compile)
+  device = torch.device("cuda", torch.cuda.current_device())
+  model = _tiny_vae(device)
+  assert enable_compiled_vae_swish(model) == 9
+
+  bits = torch.arange(1 << 16, device=device, dtype=torch.int32).to(torch.int16)
+  x = bits.view(torch.bfloat16)
+  if offset:
+    storage = torch.zeros(x.numel() + 2, device=device, dtype=x.dtype)
+    storage[1:-1].copy_(x)
+    x = storage[1:]
+
+  expected = x * x.sigmoid()
+  actual = model.encoder.swish(x)
+  finite = x.isfinite()
+  actual_bits = actual.view(torch.int16)[finite]
+  expected_bits = expected.view(torch.int16)[finite]
+  different = actual_bits != expected_bits
+  bad_inputs = x.view(torch.int16)[finite][different][:12].tolist()
+  assert not bad_inputs, (
+    f"{different.sum().item()} finite BF16 mismatches; first inputs: "
+    f"{[f'{value & 0xFFFF:04x}' for value in bad_inputs]}"
+  )
+  torch.testing.assert_close(
+    actual[~finite], expected[~finite], atol=0, rtol=0, equal_nan=True
+  )
