@@ -128,3 +128,39 @@ pins source hashes, prompts, sizes, and seeds. RGB agreement with BF16 is a
 fidelity measure, not a substitute for human preference. A useful next study
 would measure how individual perturbations change the denoiser's final
 velocity estimate, rather than ranking solely by a projection's local error.
+
+## Official FP8: direct QuACK versus PyTorch on Spark
+
+With the same packed E4M3 tensors, activation-row and weight-row FP32 scales,
+PyTorch 2.12/CUDA 13 and CuTeDSL 4.8.1, the measured **8192³** cliff was real:
+**52.1 TFLOP/s** in `torch._scaled_mm` versus **201.1** in direct QuACK
+[`8bfb692`](https://github.com/Dao-AILab/quack/tree/8bfb6922996e72e2898f575b96d7fb19f46fb8d9).
+At **4096³** PyTorch did not have that cliff (181.2 vs 178.0). On the actual
+MLP-up dimensions (K=4608, N=12288), at 6425 logical rows PyTorch reached
+57.7 vs QuACK's 190.8; at 1302 rows PyTorch won. See the [matched medians](spark-row-fp8.csv).
+These are fixed-pointer prepacked GEMMs on default clocks, not cold-DRAM or
+whole-editor TFLOP/s. Three alternating samples, six graph replays per sample.
+A sampled FP64 oracle, zero-padded rows and the complete BF16 output were
+checked; the four comparisons produced identical BF16 results.
+
+Both squares dispatch the same 128³ tile in PyTorch's SM12 rowwise CUTLASS
+path. At fixed M=N=4096, doubling K alone reduced PyTorch to 75 TFLOP/s;
+at fixed K=4096, doubling **both** M and N reduced it to 55. Padding either
+or both input leading dimensions by 128 did not fix 8192³ (53–54 TFLOP/s).
+This establishes a shape-dependent backend bottleneck, not which cache or
+instruction stalls. Both traced backends used real FP8 MMA. QuACK's epilogue
+applies the real row and column scales in FP32 before writing BF16.
+
+| Warm 12-step edit | PyTorch → selective QuACK | First preview | Final/preview RGB |
+| --- | ---: | ---: | --- |
+| 1024×1280 jacket, recolor red | 35.41 → 18.22 s | 9.14 → 4.83 s | identical |
+| 950×1100 jacket, recolor forest green | 20.62 → 13.40 s | 5.41 → 3.61 s | identical |
+
+One matched pair per case, opposite execution order, one resident official
+FP8 model, seed 2026. Timed through four preview JPEGs and final PNG, without
+HTTP. All four previews, raw decoded image and final snapback RGB matched.
+Using QuACK for just the two MLP-up projections took 26.54 s on the first
+edit; using it for all five main projections per block achieved 18.22 s.
+Kept the PyTorch path for small shapes instead of enabling QuACK everywhere.
+Reproduce the GEMM comparison with `examples/bench_spark_roofline.py --run
+--quack-row-ab --trace` on a reserved GB10 with the project `quack` extra.

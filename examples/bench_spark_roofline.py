@@ -144,6 +144,47 @@ def compute_roofs(mode: str, trace: bool) -> None:
       verify_kernel(gemm, **labels)
 
 
+def quack_row_ab(trace: bool) -> None:
+  """Compare native row-FP8 GEMMs with the same packed operands and output type."""
+  from ideogram4.checkpoint_fp8 import pack_rows, quack_backend
+
+  shapes = [(d, d, d) for d in (4096, 8192)]
+  for m in (1302, 4096, 6425, 8192, 12033):
+    shapes.extend(
+      (m, k, n) for k, n in ((4608, 12288), (12288, 4608), (4608, 13824), (4608, 4608))
+    )
+  for m, k, n in shapes:
+    a, sa = pack_rows(uniform(m, k))
+    w, sw = pack_rows(uniform(n, k))
+    labels = dict(M=m, packed_M=a.shape[0], N=n, K=k, mode="row_fp8")
+    gemm, config = quack_backend(a.device)
+
+    def trial() -> torch.Tensor:
+      return gemm(
+        a,
+        w.T,
+        sa=sa.view(-1),
+        sb=sw.view(-1),
+        out_dtype=torch.bfloat16,
+        tuned=False,
+        config=config,
+      )["D"]
+
+    baseline = partial(
+      torch._scaled_mm, a, w.T, sa, sw.T, out_dtype=torch.bfloat16, use_fast_accum=True
+    )
+    torch.testing.assert_close(trial(), baseline(), rtol=0, atol=0)
+    size = a.nbytes + w.nbytes + sa.nbytes + sw.nbytes + 2 * a.shape[0] * n
+    stages = [
+      Stage(name, fn, size, 2 * m * n * k)
+      for name, fn in (("torch", baseline), ("quack", trial))
+    ]
+    if trace:
+      for stage in stages:
+        verify_kernel(stage.fn, stage=stage.name, **labels)
+    measure(stages, **labels)
+
+
 def projections(
   mode: str, kind: str, m: int, k: int, n: int, trace: bool, mx_up_ab: bool
 ) -> None:
@@ -299,6 +340,11 @@ def main() -> None:
   parser.add_argument(
     "--mx-up-ab", action="store_true", help="test MXFP8 MLP-up N padding and N split"
   )
+  parser.add_argument(
+    "--quack-row-ab",
+    action="store_true",
+    help="only compare official row-scaled FP8 GEMM backends (requires the quack extra)",
+  )
   args = parser.parse_args()
   if not args.run:
     parser.print_help()
@@ -319,6 +365,9 @@ def main() -> None:
     spec_GBs=273,
     byte_model="tensor read+write passes, not measured DRAM transactions",
   )
+  if args.quack_row_ab:
+    quack_row_ab(args.trace)
+    return
   bandwidth()
   for mode in ("bf16", "fp8_row", "nvfp4", "mxfp8"):
     compute_roofs(mode, args.trace)

@@ -1,0 +1,5 @@
+case,logical_m,packed_m,n,k,pytorch_us,quack_us,pytorch_dense_tflops,quack_dense_tflops,matched_max_abs_delta
+square_4096,4096,4096,4096,4096,758.29,772.21,181.25,177.98,0.0
+square_8192,8192,8192,8192,8192,21102.46,5468.57,52.1,201.06,0.0
+mlp_short,1302,1312,12288,4608,767.72,1004.97,192.06,146.72,0.0
+mlp_long,6425,6432,12288,4608,12601.09,3814.0,57.74,190.77,0.0

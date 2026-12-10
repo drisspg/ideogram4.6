@@ -39,11 +39,16 @@ dependencies = [
 [project.optional-dependencies]
 editor = ["starlette>=1.10", "uvicorn>=0.34", "python-multipart>=0.0.20"]
 torchao = ["torchao>=0.17,<0.18"]
+quack = [
+  "quack-kernels @ git+https://github.com/Dao-AILab/quack.git@8bfb6922996e72e2898f575b96d7fb19f46fb8d9",
+  "nvidia-cutlass-dsl[cu13]==4.8.1",
+  "apache-tvm-ffi==0.1.16",
+]
 
 [tool.mypy]
 
 [[tool.mypy.overrides]]
-module = ["transformers.*", "huggingface_hub.*", "bitsandbytes.*", "torchao.*", "triton.*", "anyio.*", "starlette.*", "uvicorn.*", "requests.*", "accelerate.*", "peft.*"]
+module = ["transformers.*", "huggingface_hub.*", "bitsandbytes.*", "torchao.*", "triton.*", "anyio.*", "starlette.*", "uvicorn.*", "requests.*", "accelerate.*", "peft.*", "quack.*"]
 ignore_missing_imports = true
 
 [tool.ruff]

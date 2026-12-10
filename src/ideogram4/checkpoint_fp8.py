@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from functools import cache
+from importlib import metadata
 from importlib.util import find_spec
+import json
+import os
 
 import torch
 import torch.nn.functional as F
@@ -51,13 +54,56 @@ def pack_rows(rows: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
   return pack_rows_eager(rows)
 
 
+QUACK_REVISION = "8bfb6922996e72e2898f575b96d7fb19f46fb8d9"
+QUACK_SHAPES = {(4608, 12288), (12288, 4608), (4608, 13824), (4608, 4608)}
+QUACK_ROWS = (4096, 24576)
+
+
+def quack_requested() -> bool:
+  value = os.environ.get("IDEOGRAM_QUACK_FP8", "0")
+  if value not in ("0", "1"):
+    raise ValueError("IDEOGRAM_QUACK_FP8 must be 0 or 1")
+  return value == "1"
+
+
+def supports_quack(device: torch.device, k: int, n: int) -> bool:
+  return (
+    (k, n) in QUACK_SHAPES
+    and device.type == "cuda"
+    and torch.version.cuda is not None
+    and torch.cuda.get_device_capability(device) == (12, 1)
+  )
+
+
+@cache
+def quack_backend(device: torch.device):
+  try:
+    distribution = metadata.distribution("quack-kernels")
+    direct_url = json.loads(distribution.read_text("direct_url.json") or "{}")
+    if (
+      direct_url.get("url", "").removesuffix(".git")
+      != "https://github.com/Dao-AILab/quack"
+      or direct_url.get("vcs_info", {}).get("commit_id") != QUACK_REVISION
+    ):
+      raise ValueError("installed quack-kernels is not the pinned Git revision")
+    from quack.epilogue.library import scaled_mm
+    from quack.gemm_config import default_config
+
+    return scaled_mm, default_config(device)
+  except (ImportError, metadata.PackageNotFoundError, ValueError, OSError) as exc:
+    raise RuntimeError(
+      "IDEOGRAM_QUACK_FP8=1 requires the pinned QuACK installation; "
+      "install the project with the quack extra (Python 3.11+ and CUDA 13)."
+    ) from exc
+
+
 class _CheckpointFP8Linear(nn.Module):
   weight: torch.Tensor
   weight_scale: torch.Tensor
   bias: torch.Tensor | None
   compute_dtype = torch.bfloat16
 
-  def __init__(self, layer: Fp8Linear, name: str) -> None:
+  def __init__(self, layer: Fp8Linear, name: str, use_quack: bool = False) -> None:
     super().__init__()
     n, k = layer.out_features, layer.in_features
     device = layer.weight.device
@@ -92,6 +138,9 @@ class _CheckpointFP8Linear(nn.Module):
       )
     self.in_features = k
     self.out_features = n
+    self.use_quack = use_quack and supports_quack(device, k, n)
+    if self.use_quack:
+      quack_backend(device)
     self.register_buffer("weight", layer.weight)
     self.register_buffer("weight_scale", layer.weight_scale)
     self.register_buffer("bias", layer.bias)
@@ -108,14 +157,26 @@ class _CheckpointFP8Linear(nn.Module):
     if m == 0:
       return x.new_empty(output_shape)
     activation, scale = pack_rows(rows)
-    result = torch._scaled_mm(
-      activation,
-      self.weight.t(),
-      scale_a=scale,
-      scale_b=self.weight_scale[None, :],
-      out_dtype=self.compute_dtype,
-      use_fast_accum=True,
-    )[:m]
+    if self.use_quack and QUACK_ROWS[0] <= m <= QUACK_ROWS[1]:
+      scaled_mm, config = quack_backend(activation.device)
+      result = scaled_mm(
+        activation,
+        self.weight.t(),
+        sa=scale.view(-1),
+        sb=self.weight_scale,
+        out_dtype=self.compute_dtype,
+        tuned=False,
+        config=config,
+      )["D"][:m]
+    else:
+      result = torch._scaled_mm(
+        activation,
+        self.weight.t(),
+        scale_a=scale,
+        scale_b=self.weight_scale[None, :],
+        out_dtype=self.compute_dtype,
+        use_fast_accum=True,
+      )[:m]
     if self.bias is not None:
       result = result + self.bias
     return result.reshape(output_shape)
@@ -127,8 +188,9 @@ def enable_checkpoint_fp8_compute(model: nn.Module) -> int:
   Ordinary linears are untouched. Reject unsupported checkpoint layouts and
   devices before replacing any layer, rather than silently running BF16 GEMMs.
   """
+  use_quack = quack_requested()
   replacements = [
-    (name, _CheckpointFP8Linear(layer, name))
+    (name, _CheckpointFP8Linear(layer, name, use_quack))
     for name, layer in model.named_modules()
     if isinstance(layer, Fp8Linear)
   ]
