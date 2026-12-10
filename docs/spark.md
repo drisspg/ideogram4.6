@@ -191,8 +191,10 @@ convert the shared text encoder or the VAE. NF4 checkpoints are for native
 bitsandbytes inference, not torchao conversion. `--compile-model` is a separate
 opt-in; the first call pays compilation costs.
 
-For repeatable comparisons, download the selected checkpoint once
-(`.venv/bin/hf download REPO_ID --revision COMMIT_SHA`), then set `HF_HUB_OFFLINE=1`. Keep the
-checkpoint, prompt, dimensions, seed and number of reference images fixed.
+For repeatable comparisons, download the selected checkpoint once with
+`.venv/bin/hf download REPO_ID --revision COMMIT_SHA`. Pass the returned snapshot
+**directory** to `--weights-repo` and set `HF_HUB_OFFLINE=1`; a repo ID alone
+resolves cached `main`, not necessarily that revision. Keep the checkpoint,
+prompt, dimensions, seed and number of reference images fixed.
 Use a long-lived pipeline for repeated generations: re-running the CLI starts
 a new Python process each time.
