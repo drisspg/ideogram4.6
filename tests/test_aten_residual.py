@@ -199,6 +199,21 @@ def test_unsupported_aten_residual_keeps_native_norm_and_compiled_gate(
   assert compiled_gate.call_args.args[1] is gate
 
 
+@torch.inference_mode()
+def test_aten_residual_respects_replaced_norm_forward(residual_pipeline, monkeypatch):
+  pipe, _, launch = residual_pipeline
+  activate_spark_fusions(pipe, {"residual-aten"})
+  block = pipe.conditional_transformer.layers[0]
+  norm = Ideogram4_6RMSNorm(4608, eps=1e-5).bfloat16()
+  x = torch.ones((1, 2, 4608), dtype=torch.bfloat16)
+  # Offload wrappers such as Accelerate replace forward on the instance.
+  original = norm.forward
+  monkeypatch.setattr(norm, "forward", lambda x: original(x) + 3)
+  actual = block._add_gated_residual(torch.zeros_like(x), x, x, norm)
+  torch.testing.assert_close(actual, norm(x), rtol=0, atol=0)
+  launch.assert_not_called()
+
+
 @pytest.mark.parametrize("hook_scope", ["local", "global"])
 @pytest.mark.parametrize("when", ["pre", "post"])
 @torch.inference_mode()

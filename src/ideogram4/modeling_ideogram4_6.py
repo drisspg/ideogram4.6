@@ -298,6 +298,7 @@ class Ideogram4_6TransformerBlock(nn.Module):
     if (
       self.aten_gated_residual is not None
       and type(norm) is Ideogram4_6RMSNorm
+      and "forward" not in vars(norm)
       and not (
         norm._forward_pre_hooks
         or norm._forward_hooks

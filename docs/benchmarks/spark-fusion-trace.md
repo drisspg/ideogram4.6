@@ -28,6 +28,7 @@ Only the gated residual won on both fixtures. The one-step trace shows 68 pairs 
 To reproduce the incremental comparison on the pinned stable SM121 runtime with cached weights and `IDEOGRAM_FP8_BACKEND=quack`:
 
 ```bash
+export HF_HUB_OFFLINE=1 IDEOGRAM_FP8_BACKEND=quack
 arms=(--baseline-fusion residual --fusion residual-aten)
 for region in qk text vae swiglu-pack norm-pack; do
   arms+=(--baseline-fusion "$region" --fusion "$region")
