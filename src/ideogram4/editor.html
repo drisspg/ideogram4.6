@@ -13,9 +13,10 @@ header { background:#222724; color:white; padding:15px clamp(18px,4vw,68px); dis
 #health { font-size:12px; color:#f1d8a4; text-align:right; overflow-wrap:anywhere } #health.ready { color:#b9debb } #retry { color:white; background:none; border:0; text-decoration:underline }
 main { max-width:1550px; margin:auto; padding:clamp(20px,3.5vw,54px) clamp(18px,4vw,68px) } .eyebrow { color:var(--accent); font:700 11px ui-monospace,monospace; letter-spacing:.13em; text-transform:uppercase } h1 { margin:.17em 0; font-size:clamp(32px,4vw,55px); line-height:1.08; letter-spacing:-.06em } .intro { color:var(--muted); margin:8px 0 24px }
 .layout { display:grid; grid-template-columns:minmax(255px,.8fr) minmax(0,2fr); gap:20px; align-items:start } .panel { border:1px solid var(--line); background:white; border-radius:14px; overflow:hidden } form,.workspace { padding:clamp(16px,2vw,28px) } h2 { margin:0; font-size:19px; letter-spacing:-.035em } .head { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:18px }
-label,.field-title { font-weight:650; font-size:14px; display:block; margin:17px 0 6px } .hint,.meta { color:var(--muted); font-size:12px; overflow-wrap:anywhere } .hint { margin:6px 0 0 } input:not([type=file]),select,textarea { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:7px; background:var(--paper); color:var(--ink) } textarea { resize:vertical; min-height:100px } #pick { width:100%; text-align:left; padding:13px; background:#f6f7f0; color:var(--ink); border:1px dashed #959d90; border-radius:8px; overflow-wrap:anywhere } #pick.over,#pick:not(:disabled):hover { background:#eaf0e4; border-color:#637957 }
+label,.field-title { font-weight:650; font-size:14px; display:block; margin:17px 0 6px } .hint,.meta { color:var(--muted); font-size:12px; overflow-wrap:anywhere } .hint { margin:6px 0 0 } input:not([type=file]),select,textarea { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:7px; background:var(--paper); color:var(--ink) } textarea { resize:vertical; min-height:100px } .picker { width:100%; text-align:left; padding:13px; background:#f6f7f0; color:var(--ink); border:1px dashed #959d90; border-radius:8px; overflow-wrap:anywhere } .picker.over,.picker:not(:disabled):hover { background:#eaf0e4; border-color:#637957 } .input-tools { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:6px } #referencePreview { width:52px; height:46px; object-fit:contain; border:1px solid var(--line); border-radius:5px }
 summary { font-size:13px; color:var(--muted); font-weight:650 } details { margin-top:15px } .actions { margin-top:20px; display:flex; gap:8px } .button { display:inline-flex; align-items:center; justify-content:center; text-decoration:none; text-align:center; border-radius:8px; border:1px solid var(--line); background:#fff; color:var(--ink); padding:9px 14px; font-weight:650; font-size:13px } #run { flex:1; color:white; background:var(--accent); border-color:var(--accent) } button:disabled { opacity:.55; cursor:not-allowed }
-.frames { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px } figure { margin:0; min-width:0 } figcaption { margin-bottom:8px; display:flex; gap:7px; align-items:center; font-size:13px; font-weight:650 } .num { font:11px ui-monospace,monospace; color:var(--muted) } .stage { position:relative; display:grid; place-items:center; background-color:#f0f1eb; background-image:radial-gradient(#cfd3c7 .8px,transparent .8px); background-size:12px 12px; border:1px solid var(--line); border-radius:9px; overflow:hidden; height:clamp(230px,36vh,480px) } .stage img { position:absolute; width:100%; height:100%; object-fit:contain; background:white } .empty { background:#f0f1eb; padding:5px 9px; color:#5c645a; font-size:13px; text-align:center } .meta { margin:7px 0 0; min-height:18px } .monitor { margin-top:20px; padding-top:16px; border-top:1px solid var(--line) } .readout { display:flex; align-items:baseline; justify-content:space-between; gap:10px; font-size:13px } #message { overflow-wrap:anywhere } #message.error { color:#a52824 } #count { white-space:nowrap; font:12px ui-monospace,monospace; color:var(--muted) } progress { width:100%; height:6px; accent-color:var(--accent) }
+.frames { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px } figure { margin:0; min-width:0 } figcaption { margin-bottom:8px; display:flex; gap:7px; align-items:center; font-size:13px; font-weight:650 } .num { font:11px ui-monospace,monospace; color:var(--muted) } .stage { position:relative; display:grid; place-items:center; background-color:#f0f1eb; background-image:radial-gradient(#cfd3c7 .8px,transparent .8px); background-size:12px 12px; border:1px solid var(--line); border-radius:9px; overflow:hidden; height:clamp(230px,36vh,480px) } .stage img { position:absolute; width:100%; height:100%; object-fit:contain; background:white } .stage:has(img:not([hidden])) .empty { display:none } .empty { background:#f0f1eb; padding:5px 9px; color:#5c645a; font-size:13px; text-align:center } .meta { margin:7px 0 0; min-height:18px } .monitor { margin-top:20px; padding-top:16px; border-top:1px solid var(--line) } .readout { display:flex; align-items:baseline; justify-content:space-between; gap:10px; font-size:13px } #message { overflow-wrap:anywhere } #message.error { color:#a52824 } #count { white-space:nowrap; font:12px ui-monospace,monospace; color:var(--muted) } progress { width:100%; height:6px; accent-color:var(--accent) }
+.history { margin-top:20px; padding-top:16px; border-top:1px solid var(--line) } .history .head { flex-wrap:wrap; margin-bottom:8px } .versions { display:flex; flex-wrap:wrap; gap:8px; padding:0; margin:10px 0 0; list-style:none } .version-tile { width:108px; max-width:100%; display:grid; gap:4px; padding:5px; border:1px solid var(--line); border-radius:8px; background:white; color:var(--ink); font-size:12px } .version-tile[aria-pressed=true] { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent) } .version-tile img { width:100%; height:58px; object-fit:contain; background:var(--paper); border-radius:4px } .version-tile .hint { margin:0 }
 @media(max-width:820px) { .layout { grid-template-columns:minmax(225px,.85fr) minmax(0,1.4fr) } .frames { gap:6px } .stage { height:230px } }
 @media(max-width:640px) { .layout { grid-template-columns:1fr } .workspace { grid-row:1 } .stage { height:clamp(135px,34vw,200px) } .intro { margin-bottom:16px } }
 #inspect { width:96vw; max-width:1800px; max-height:96dvh; margin:auto; padding:clamp(10px,2vw,24px); border:1px solid var(--line); border-radius:12px; color:var(--ink) } #inspect::backdrop { background:#181b19d9 } .tools { display:flex; flex-wrap:wrap; align-items:center; gap:8px } #inspect .head { flex-wrap:wrap; margin-bottom:10px } #inspect .frames { gap:6px } .viewport { aspect-ratio:auto; height:clamp(110px,65dvh,1100px); position:relative; overflow:hidden; background:#ddd; touch-action:none; cursor:grab; border-radius:5px } .viewport:active { cursor:grabbing } .viewport img { position:absolute; left:50%; top:50%; max-width:none; pointer-events:none; user-select:none; background:white } #scale { font-variant-numeric:tabular-nums; min-width:4ch }
@@ -28,39 +29,53 @@ summary { font-size:13px; color:var(--muted); font-weight:650 } details { margin
 <div class="layout">
 <form id="controls" class="panel" autocomplete="off">
 <h2>Edit settings</h2>
-<span class="field-title">Source image</span><input id="file" type="file" accept="image/png,image/jpeg" hidden><button id="pick" type="button">＋ Choose or drop an image</button><p class="hint">PNG or JPEG · Up to 24 MiB and 4,194,304 pixels. Transparent pixels are composited on white.</p>
+<span id="image1Label" class="field-title">Image 1 · Image to edit</span><input id="file" type="file" accept="image/png,image/jpeg" hidden><button id="pick" class="picker" type="button" aria-labelledby="image1Label pick" aria-describedby="imageHint">＋ Choose or drop an image</button>
+<div class="input-tools" id="primaryTools" hidden><span class="meta" id="baseLabel"></span><button class="button" id="clearSource" type="button">Clear Image 1</button></div>
+<span id="image2Label" class="field-title">Image 2 · Optional reference</span><input id="referenceFile" type="file" accept="image/png,image/jpeg" hidden><button id="pickReference" class="picker" type="button" aria-labelledby="image2Label pickReference" aria-describedby="imageHint referenceHint">＋ Choose or drop a reference</button><p class="hint" id="referenceHint">Image 1 sets the output size. Refer to the inputs as “Image 1” and “Image 2” in your instruction.</p>
+<div class="input-tools" id="referenceTools" hidden><img id="referencePreview" alt=""><span class="meta" id="referenceMeta"></span><button class="button" id="clearReference" type="button">Clear Image 2</button></div>
+<p class="hint" id="imageHint">Still PNG or JPEG · Oversized images are resized in your browser before upload. Your original is unchanged. Transparent pixels are composited on white.</p>
 <label for="prompt">Edit instruction</label><textarea id="prompt" placeholder="Turn the afternoon light into a warm sunset…" aria-describedby="promptHint" required></textarea><p class="hint" id="promptHint">Up to 4,096 characters.</p>
+<details><summary>Advanced</summary>
 <div id="precisionSettings" hidden>
 <label for="precision">Denoiser precision</label><select id="precision" aria-describedby="precisionHint precisionStatus"><option value="fp8">FP8</option><option value="nvfp4">NVFP4</option><option value="mxfp8">MXFP8</option><option value="bf16">BF16</option></select>
 <p id="precisionStatus" class="hint" role="status"></p><p id="precisionHint" class="hint">FP8 uses the official FP8 weights and quantizes inputs to FP8. NVFP4 and MXFP8 start from the BF16 checkpoint, quantize block weights once and quantize activations for native 4-bit or 8-bit matrix multiplies. BF16 leaves the projections unquantized. Switching precision reloads the model, so the next edit takes longer.</p>
 </div>
-<details><summary>Seed</summary><label for="seed">Seed <span class="hint">(optional)</span></label><input id="seed" type="number" min="0" max="2147483647" step="1" placeholder="Random"></details>
+<label for="seed">Seed <span class="hint">(optional)</span></label><input id="seed" type="number" min="0" max="2147483647" step="1" placeholder="Random"></details>
 <div class="actions"><button type="submit" class="button" id="run" disabled>Generate edit →</button><button type="button" class="button" id="cancel" hidden>Cancel</button></div>
 </form>
 <section class="workspace panel" aria-label="Preview workspace">
-<div class="head"><h2>Preview</h2><div class="tools"><button type="button" class="button" id="compare" hidden>Compare</button><a class="button" id="download" hidden download="ideogram-edit.png">Download PNG ↓</a></div></div>
+<div class="head"><h2>Preview</h2><div class="tools"><button type="button" class="button" id="useVersion" hidden>Edit this result</button><button type="button" class="button" id="compare" hidden>Compare</button><a class="button" id="download" hidden download="ideogram-edit.png">Download PNG ↓</a></div></div>
 <div class="frames">
-<figure><figcaption><span class="num">01 /</span> Source</figcaption><div class="stage"><span class="empty">No source image</span><img id="source" alt="Selected source image" hidden></div><p id="sourceMeta" class="meta"></p></figure>
-<figure><figcaption><span class="num">02 /</span> Output</figcaption><div class="stage"><span class="empty" id="empty">Your edit appears here</span><img id="output" alt="Generated edit preview" hidden></div><p id="outputMeta" class="meta"></p></figure>
+<figure><figcaption>Image 1 <span class="num" id="sourceVersion"></span></figcaption><div class="stage"><span class="empty">No source image</span><img id="source" alt="Image 1, the source for the next edit" hidden></div><p id="sourceMeta" class="meta"></p></figure>
+<figure><figcaption id="outputLabel">Output</figcaption><div class="stage"><span class="empty" id="empty">Your edit appears here</span><img id="output" alt="Edit preview" hidden></div><p id="outputMeta" class="meta"></p></figure>
 </div>
 <div class="monitor"><div class="readout"><span id="message" role="status">Choose an image to begin.</span><span id="count"></span></div><progress id="progress" aria-label="Denoising progress" value="0" max="1"></progress></div>
+<section class="history" id="history" aria-labelledby="historyTitle" hidden>
+<div class="head"><h2 id="historyTitle">Versions</h2><button type="button" class="button" id="clearHistory" hidden>Clear history</button></div>
+<p class="hint">Preview any version. To start a new edit from it, choose “Edit this result.” This page keeps the original and up to eight results until you leave.</p>
+<ol class="versions" id="versions"></ol>
+</section>
 </section></div></main>
 <dialog id="inspect" aria-labelledby="compareTitle">
 <div class="head"><h2 id="compareTitle">Compare full-resolution images</h2><div class="tools"><button class="button" id="fit">Fit</button><button class="button" id="actual">1:1 pixels</button><button class="button" id="smaller" aria-label="Zoom out">−</button><output id="scale" aria-label="Zoom level"></output><button class="button" id="larger" aria-label="Zoom in">+</button><button class="button" id="dismiss">Close</button></div></div>
-<div class="frames"><figure><figcaption>Original</figcaption><div class="viewport"><img id="before" alt="Original at comparison zoom"></div></figure><figure><figcaption>Edited</figcaption><div class="viewport"><img id="after" alt="Completed edit at comparison zoom"></div></figure></div>
+<div class="frames"><figure><figcaption id="beforeLabel">Source</figcaption><div class="viewport"><img id="before" alt="Source at comparison zoom"></div></figure><figure><figcaption id="afterLabel">Edited</figcaption><div class="viewport"><img id="after" alt="Completed edit at comparison zoom"></div></figure></div>
 <p class="hint">Drag either image or use the arrow keys to pan both. Escape closes the comparison.</p></dialog>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
 const requestOptions = { credentials:'omit', cache:'no-store', redirect:'error' };
-let ready = false, active = null, selected = null, sourceUrl = '', healthRequest, healthTimer;
+let ready = false, active = null, preparing = false, healthRequest, healthTimer;
+let base = null, reference = null, viewed = null, versions = [], versionNumber = 0;
+const maxResults = 8, images = new Set();
 function sync() {
-  const prompt = $('prompt').value.trim();
+  const prompt = $('prompt').value.trim(), busy = !!active || preparing;
   $('prompt').setCustomValidity([...prompt].length > 4096 ? 'Use up to 4,096 characters.' : '');
   const precisionReady = $('precisionSettings').hidden || !!$('precision').value;
   $('precision').disabled = !!active || !precisionReady;
-  $('run').disabled = !(ready && precisionReady && selected && prompt && $('prompt').validity.valid && $('seed').validity.valid) || !!active;
-  for (const id of ['file','pick','prompt','seed']) $(id).disabled = !!active;
+  $('run').disabled = busy || !(ready && precisionReady && base && prompt && $('prompt').validity.valid && $('seed').validity.valid);
+  for (const id of ['file','pick','referenceFile','pickReference','clearSource','clearReference','clearHistory','useVersion']) $(id).disabled = busy;
+  for (const button of $('versions').querySelectorAll('button')) button.disabled = busy;
+  $('prompt').disabled = $('seed').disabled = !!active;
   $('cancel').hidden = !active;
 }
 function updatePrecisions(data) {
@@ -104,13 +119,15 @@ let zoom = 1, fitting = true, dx = 0, dy = 0, drag = null;
 function renderView() {
   if (!viewer.open) return;
   const {width:w, height:h} = panes[0].getBoundingClientRect();
-  const iw = $('source').naturalWidth, ih = $('source').naturalHeight;
+  const pair = [viewed.parent, viewed.image];
+  const iw = Math.max(...pair.map(image => image.width)), ih = Math.max(...pair.map(image => image.height));
   const fit = Math.min(1, w / iw, h / ih);
   zoom = fitting ? fit : Math.max(fit, Math.min(4, zoom));
   const clampPan = (offset, overflow) => Math.sign(offset) * Math.min(Math.abs(offset), Math.max(0, overflow / 2));
   dx = clampPan(dx, iw * zoom - w); dy = clampPan(dy, ih * zoom - h);
-  for (const img of [$('before'), $('after')]) {
-    img.style.width = iw * zoom + 'px'; img.style.height = ih * zoom + 'px';
+  for (const [index, id] of ['before', 'after'].entries()) {
+    const img = $(id), image = pair[index];
+    img.style.width = image.width * zoom + 'px'; img.style.height = image.height * zoom + 'px';
     img.style.transform = 'translate(-50%, -50%) translate(' + dx + 'px,' + dy + 'px)';
   }
   $('scale').textContent = Math.round(zoom * 100) + '%';
@@ -125,7 +142,8 @@ $('actual').onclick = () => setZoom(1);
 $('larger').onclick = () => setZoom(Math.min(4, zoom * Math.SQRT2));
 $('smaller').onclick = () => setZoom(zoom / Math.SQRT2);
 $('compare').onclick = () => {
-  $('before').src = $('source').src; $('after').src = $('download').href;
+  $('before').src = viewed.parent.url; $('after').src = viewed.image.url;
+  $('beforeLabel').textContent = viewed.parent.label; $('afterLabel').textContent = viewed.image.label;
   viewer.showModal(); $('fit').click();
 };
 $('dismiss').onclick = () => viewer.close();
@@ -146,55 +164,207 @@ viewer.onkeydown = e => {
   const move = {ArrowLeft:[48,0], ArrowRight:[-48,0], ArrowUp:[0,48], ArrowDown:[0,-48]}[e.key];
   if (move) { e.preventDefault(); dx += move[0]; dy += move[1]; renderView(); }
 };
-function clearOutput() {
-  if (viewer.open) viewer.close(); $('compare').hidden = true;
-  $('output').hidden = true; $('output').removeAttribute('src'); $('outputMeta').textContent = '';
-  $('download').hidden = true; $('download').removeAttribute('href'); $('empty').textContent = 'Your edit appears here';
-  $('progress').max = 1; $('progress').value = 0; $('count').textContent = '';
+function showImage(id, src) {
+  const img = $(id);
+  img.hidden = !src;
+  if (!src) img.removeAttribute('src');
+  else if (img.getAttribute('src') !== src) img.src = src;
 }
-async function select(file) {
-  if (!file || active) return;
-  selected = null; URL.revokeObjectURL(sourceUrl); const url = sourceUrl = URL.createObjectURL(file);
-  clearOutput(); $('source').hidden = true; $('source').removeAttribute('src'); $('sourceMeta').textContent = '';
-  $('pick').textContent = '＋ Choose or drop an image'; sync(); message('Reading source image…');
-  try {
-    if (!['image/png','image/jpeg'].includes(file.type)) throw Error('Choose a PNG or JPEG image.');
-    if (file.size > 24 * 1024 * 1024) throw Error('Choose a file no larger than 24 MiB.');
-    const img = new Image(); img.src = url; await img.decode();
-    if (url !== sourceUrl) return;
-    const w = img.naturalWidth, h = img.naturalHeight, short = Math.min(w,h), long = Math.max(w,h);
-    if (short < 256 || long > 4096 || w*h > 4194304 || long > short*6) throw Error('Use an image with sides of 256–4096 px, up to 4,194,304 pixels and an aspect ratio no wider or taller than 6:1.');
-    selected = file; $('source').src = url; $('source').hidden = false;
-    $('sourceMeta').textContent = `${w} × ${h} px`; $('pick').textContent = file.name + ' · Replace';
-    message('Source loaded. Describe your edit.');
-  } catch (e) {
-    if (url !== sourceUrl) return;
-    URL.revokeObjectURL(url); sourceUrl = ''; message(e.name === 'EncodingError' ? 'This image could not be decoded.' : e.message, true);
+function renderInputs() {
+  showImage('source', base?.url);
+  $('sourceVersion').textContent = base ? '· ' + base.label : '';
+  $('sourceMeta').textContent = base?.meta || '';
+  $('baseLabel').textContent = base?.label || '';
+  $('primaryTools').hidden = !base;
+  $('pick').textContent = base ? base.file.name + ' · Replace' : '＋ Choose or drop an image';
+  showImage('referencePreview', reference?.thumbnail);
+  $('referenceTools').hidden = !reference;
+  $('referenceMeta').textContent = reference?.meta || '';
+  $('pickReference').textContent = reference ? reference.file.name + ' · Replace' : '＋ Choose or drop a reference';
+}
+function renderPreview() {
+  if (viewer.open) viewer.close();
+  const image = active ? null : viewed?.image, result = image && viewed.parent;
+  showImage('output', image?.url);
+  $('outputLabel').textContent = image?.label || 'Output';
+  $('outputMeta').textContent = result ? `${image.meta} · From ${viewed.parent.label}` : (image?.meta || '');
+  $('empty').textContent = active ? 'Waiting for first preview' : 'Your edit appears here';
+  $('compare').hidden = $('download').hidden = !result;
+  if (result) {
+    $('download').href = image.url; $('download').download = image.file.name;
+  } else $('download').removeAttribute('href');
+  $('useVersion').hidden = !image;
+  $('useVersion').textContent = result ? 'Edit this result' : 'Use original as Image 1';
+  $('progress').value = result ? $('progress').max : 0;
+  $('count').textContent = result ? 'Complete' : '';
+  [...$('versions').querySelectorAll('button')].forEach((button, i) => {
+    const version = versions[i];
+    button.setAttribute('aria-pressed', String(version === viewed));
+    button.lastElementChild.textContent = version.image === base
+      ? 'Image 1' : (version.parent ? 'From ' + version.parent.label : 'Upload');
+  });
+}
+function renderVersions() {
+  $('history').hidden = !versions.length;
+  $('clearHistory').hidden = versions.length < 2;
+  $('versions').replaceChildren(...versions.map(version => {
+    const tile = document.createElement('li'), button = document.createElement('button');
+    const thumb = document.createElement('img'), detail = document.createElement('span');
+    button.type = 'button'; button.className = 'version-tile';
+    thumb.src = version.image.thumbnail; thumb.alt = ''; detail.className = 'hint';
+    button.append(thumb, version.image.label, detail); tile.append(button);
+    button.onclick = () => { viewed = version; renderPreview(); };
+    return tile;
+  }));
+}
+function releaseUnusedImages() {
+  // A retained result keeps its immediate source for Compare, not its ancestry.
+  const retained = new Set([base, reference]);
+  for (const version of versions) { retained.add(version.image); retained.add(version.parent); }
+  for (const image of images) {
+    if (retained.has(image)) continue;
+    URL.revokeObjectURL(image.url); images.delete(image);
   }
-  sync();
 }
-$('pick').onclick = () => $('file').click();
-$('file').onchange = e => { select(e.target.files[0]); e.target.value = ''; };
+function resetVersions(original) {
+  versions = original ? [original] : []; versionNumber = 0;
+  base = original?.image || null; viewed = null;
+  renderInputs(); renderVersions(); renderPreview(); releaseUnusedImages(); sync();
+}
+const maxUploadBytes = 24 * 1024 * 1024;
+const maxImageBase64Chars = 4 * Math.ceil(maxUploadBytes / 3);
+async function checkStillPng(file) {
+  // An APNG has an acTL chunk before its first IDAT. Don't silently flatten it.
+  for (let offset = 8; offset + 8 <= file.size;) {
+    const chunk = new DataView(await file.slice(offset, offset + 8).arrayBuffer());
+    const type = chunk.getUint32(4);
+    if (type === 0x6163544c) throw Error('Choose a still PNG, not an animation.');
+    if (type === 0x49444154) break;
+    offset += 12 + chunk.getUint32(0);
+  }
+}
+async function fitImage(file, img, width, height) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, file.type, 0.95));
+  if (!blob || blob.type !== file.type || blob.size > maxUploadBytes) throw Error('Could not prepare this image. Try a smaller export.');
+  return new File([blob], file.name, {type:blob.type});
+}
+function rememberImage(file, img, label, meta, width, height) {
+  const canvas = document.createElement('canvas'), fit = Math.min(1, 144 / width, 96 / height);
+  canvas.width = Math.max(1, Math.round(width * fit)); canvas.height = Math.max(1, Math.round(height * fit));
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = 'white'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  const thumbnail = canvas.toDataURL('image/jpeg', 0.85);
+  const image = {file, label, meta, width, height, thumbnail, url:URL.createObjectURL(file)};
+  images.add(image);
+  return image;
+}
+function checkInputPixels(width, height) {
+  if (width * height > 100_000_000) throw Error('This image is over 100 megapixels. Export a smaller copy first.');
+}
+async function prepareImage(file, label) {
+  if (!['image/png','image/jpeg'].includes(file.type)) throw Error('Choose a PNG or JPEG image.');
+  const header = new DataView(await file.slice(0, 24).arrayBuffer());
+  if (file.type === 'image/png') {
+    if (header.byteLength !== 24 || header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a || header.getUint32(12) !== 0x49484452) {
+      throw Error('The contents do not match the image file type.');
+    }
+    checkInputPixels(header.getUint32(16), header.getUint32(20));
+    await checkStillPng(file);
+  } else if (header.byteLength < 2 || header.getUint16(0) !== 0xffd8) {
+    throw Error('The contents do not match the image file type.');
+  }
+  const img = new Image(), url = URL.createObjectURL(file);
+  try {
+    await new Promise((resolve, reject) => {
+      img.onload = resolve; img.onerror = () => reject(Error('This image could not be decoded.')); img.src = url;
+    });
+    const w = img.naturalWidth, h = img.naturalHeight, short = Math.min(w,h), long = Math.max(w,h);
+    checkInputPixels(w, h);
+    const scale = Math.min(1, 4096 / long, Math.sqrt(4194304 / (w*h)));
+    if (short < 256 || long > short*6) throw Error('Use an image at least 256 px per side and no wider or taller than 6:1.');
+    await img.decode();
+    let fitLong = Math.floor(long * scale), fitShort = Math.floor(short * scale);
+    // Keep the aspect ratio valid after the model rounds both sides down to its 32 px grid.
+    const snap = side => side - side % 32;
+    if (snap(fitLong) > 6 * snap(fitShort)) {
+      fitLong = 6 * snap(fitShort);
+      fitShort = Math.floor(short * fitLong / long);
+    }
+    const [width, height] = w >= h ? [fitLong, fitShort] : [fitShort, fitLong];
+    let meta = `${w} × ${h} px`;
+    if (file.size > maxUploadBytes || width !== w || height !== h) {
+      message('Preparing image for upload…');
+      file = await fitImage(file, img, width, height);
+      meta = width !== w || height !== h ? `${meta} → ${width} × ${height} px for editing` : `${meta} · Re-encoded for upload`;
+    }
+    return rememberImage(file, img, label, meta, width, height);
+  } finally { URL.revokeObjectURL(url); }
+}
+async function selectUpload(file, isReference) {
+  if (!file || active || preparing) return;
+  const label = isReference ? 'Image 2' : 'Image 1';
+  preparing = true; sync(); message(`Reading ${label}…`);
+  try {
+    const image = await prepareImage(file, isReference ? label : 'Original');
+    if (isReference) {
+      reference = image; renderInputs(); releaseUnusedImages();
+    } else resetVersions({image});
+    message(`${label} loaded. ${base ? 'Describe your edit.' : 'Choose Image 1 to begin.'}`);
+  } catch (e) {
+    message(`${label}: ${e.name === 'EncodingError' ? 'This image could not be decoded.' : e.message}`, true);
+  } finally { preparing = false; sync(); }
+}
 for (const type of ['dragover','drop']) document.addEventListener(type, e => e.preventDefault());
-$('pick').ondragover = () => { if (!active) $('pick').classList.add('over'); };
-$('pick').ondragleave = () => $('pick').classList.remove('over');
-$('pick').ondrop = e => { $('pick').classList.remove('over'); select(e.dataTransfer.files[0]); };
+for (const [input, picker, isReference] of [['file','pick',false], ['referenceFile','pickReference',true]]) {
+  const field = $(input), button = $(picker);
+  button.onclick = () => field.click();
+  field.onchange = e => { selectUpload(e.target.files[0], isReference); e.target.value = ''; };
+  button.ondragover = () => { if (!button.disabled) button.classList.add('over'); };
+  button.ondragleave = () => button.classList.remove('over');
+  button.ondrop = e => { button.classList.remove('over'); selectUpload(e.dataTransfer.files[0], isReference); };
+}
+$('clearSource').onclick = () => {
+  resetVersions(null); message('Image 1 and its history cleared. Choose a new image to begin.'); $('pick').focus();
+};
+$('clearReference').onclick = () => {
+  reference = null; renderInputs(); releaseUnusedImages(); message('Image 2 cleared.'); $('pickReference').focus();
+};
+$('clearHistory').onclick = () => {
+  resetVersions(versions[0]); message('History cleared. Image 1 is the original upload.'); $('prompt').focus();
+};
+$('useVersion').onclick = () => {
+  base = viewed.image; renderInputs(); renderPreview(); releaseUnusedImages(); sync();
+  message(`${base.label} is now Image 1. Describe your next edit.`); $('prompt').focus();
+};
 $('prompt').oninput = $('seed').oninput = sync;
 $('retry').onclick = () => health();
 async function* events(body) {
   const reader = body.getReader(), decoder = new TextDecoder(), fragments = [];
+  let length = 0;
+  function append(fragment) {
+    length += fragment.length;
+    if (length > maxImageBase64Chars + 4096) throw Error('The editor response is too large.');
+    fragments.push(fragment);
+  }
   try {
     while (true) {
       const {done,value} = await reader.read();
       const chunk = decoder.decode(value, {stream:!done});
       let start = 0, end;
       while ((end = chunk.indexOf('\n', start)) !== -1) {
-        fragments.push(chunk.slice(start, end));
-        const line = fragments.join(''); fragments.length = 0;
+        append(chunk.slice(start, end));
+        const line = fragments.join(''); fragments.length = length = 0;
         if (line.trim()) yield JSON.parse(line);
         start = end + 1;
       }
-      if (start < chunk.length) fragments.push(chunk.slice(start));
+      if (start < chunk.length) append(chunk.slice(start));
       if (done) {
         const line = fragments.join('');
         if (line.trim()) yield JSON.parse(line);
@@ -203,11 +373,29 @@ async function* events(body) {
     }
   } finally { reader.releaseLock(); }
 }
+async function saveResult(event, prefix, signal) {
+  const encoded = event.image.slice(prefix.length);
+  if (encoded.length > maxImageBase64Chars) throw Error('The result is too large to keep for another edit.');
+  const bytes = atob(encoded), png = new Uint8Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) png[i] = bytes.charCodeAt(i);
+  const file = new File([png], `ideogram-edit-${event.seed}.png`, {type:'image/png'});
+  const img = new Image(); img.src = event.image; await img.decode();
+  if (signal.aborted) return;
+  const width = img.naturalWidth, height = img.naturalHeight;
+  const image = rememberImage(file, img, `Version ${++versionNumber}`, `${width} × ${height} px · Seed ${event.seed}`, width, height);
+  viewed = {image, parent:base}; versions.push(viewed);
+  if (versions.length > 1 + maxResults) {
+    versions.splice(versions.findIndex(version => version.parent && version.image !== base), 1);
+  }
+  releaseUnusedImages(); renderVersions();
+}
 $('controls').onsubmit = async e => {
   e.preventDefault(); if ($('run').disabled) return;
   const req = active = new AbortController(); let waiting = false;
-  ready = false; $('health').className = ''; $('health').textContent = 'Spark processing'; sync(); clearOutput(); message('Sending edit…'); $('empty').textContent = 'Waiting for first preview';
-  const form = new FormData(); form.set('image',selected); form.set('prompt',$('prompt').value.trim());
+  ready = false; $('health').className = ''; $('health').textContent = 'Spark processing'; sync(); renderPreview(); message('Sending edit…');
+  const form = new FormData(); form.set('image',base.file);
+  if (reference) form.set('reference',reference.file);
+  form.set('prompt',$('prompt').value.trim());
   if (!$('precisionSettings').hidden) form.set('precision',$('precision').value);
   if ($('seed').value) form.set('seed',String($('seed').valueAsNumber));
   try {
@@ -221,24 +409,24 @@ $('controls').onsubmit = async e => {
       if (!final && event.type !== 'preview') continue;
       const prefix = final ? 'data:image/png;base64,' : 'data:image/jpeg;base64,';
       if (typeof event.image !== 'string' || !event.image.startsWith(prefix)) throw Error('Invalid image in editor response.');
-      $('output').src = event.image; $('output').hidden = false;
       if (final) {
-        $('outputMeta').textContent = `${event.width} × ${event.height} px · Seed ${event.seed}`;
-        $('compare').hidden = false; $('download').href = event.image; $('download').hidden = false; $('download').download = `ideogram-edit-${event.seed}.png`;
-        $('progress').value = $('progress').max; $('count').textContent = 'Complete'; message('Your full-size PNG is ready.'); return;
+        await saveResult(event, prefix, req.signal);
+        if (active === req) message('Your full-size PNG is ready.');
+        return;
       }
+      showImage('output', event.image);
       $('progress').max = event.total; $('progress').value = event.step; $('count').textContent = `${event.step} / ${event.total}`;
       $('outputMeta').textContent = 'Live denoising preview'; message('Denoising…');
     }
     throw Error('The stream ended before a final image arrived. Try again.');
   } catch (err) {
-    if (active === req) { clearOutput(); message(err.message || 'The edit failed. Try again.', true); }
+    if (active === req) message(err.message || 'The edit failed. Try again.', true);
   } finally {
-    req.abort(); if (active === req) { active = null; health(waiting); }
+    req.abort(); if (active === req) { active = null; renderPreview(); health(waiting); }
   }
 };
 $('cancel').onclick = () => {
-  if (!active) return; active.abort(); active = null; clearOutput(); message('Edit cancelled. Your source is unchanged.'); health(true);
+  if (!active) return; active.abort(); active = null; renderPreview(); message('Edit cancelled. Your source is unchanged.'); health(true);
 };
 health();
 </script>

@@ -33,7 +33,11 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Route
 from starlette.types import Message, Receive, Scope, Send
 
-from ideogram4.checkpoint_fp8 import enable_checkpoint_fp8_compute
+from ideogram4.checkpoint_fp8 import (
+  enable_checkpoint_fp8_compute,
+  quack_backend,
+  quack_requested,
+)
 from ideogram4.low_precision import enable_native_blocks, require_native_support
 from ideogram4.pipeline_ideogram4_6 import (
   Ideogram4_6Pipeline,
@@ -42,7 +46,7 @@ from ideogram4.pipeline_ideogram4_6 import (
 )
 
 MAX_UPLOAD = 24 * 1024 * 1024
-MAX_REQUEST = MAX_UPLOAD + 64 * 1024  # Allow multipart headers, prompt, and seed.
+MAX_REQUEST = 2 * MAX_UPLOAD + 64 * 1024  # Allow multipart headers and fields.
 UPLOAD_TIMEOUT = 60.0
 MAX_PIXELS = 2048**2
 HEADERS = {
@@ -230,6 +234,15 @@ class EditorModels:
         "FP8 needs an NVIDIA CUDA device with compute capability "
         "9.0 or newer. Choose another precision."
       )
+    if (
+      kind == "fp8"
+      and quack_requested()
+      and torch.cuda.get_device_capability() == (12, 1)
+    ):
+      try:
+        quack_backend(torch.device("cuda", torch.cuda.current_device()))
+      except RuntimeError as exc:
+        raise ValueError(str(exc)) from exc
     override = self.weights if kind == self.default else None
     if kind in NATIVE_PROFILES:
       require_native_support(kind)
@@ -367,8 +380,16 @@ def create_app(
     upload_request = Request(request.scope, bounded_receive)
     try:
       with anyio.fail_after(UPLOAD_TIMEOUT):
-        form = await upload_request.form(max_files=1, max_fields=3, max_part_size=16384)
+        form = await upload_request.form(max_files=2, max_fields=3, max_part_size=16384)
+      if any(len(form.getlist(name)) != 1 for name in form):
+        raise ValueError("Each multipart field may be supplied only once.")
+      if any(
+        isinstance(part, UploadFile) and name not in {"image", "reference"}
+        for name, part in form.multi_items()
+      ):
+        raise ValueError("Use image or reference for uploaded files.")
       file = form.get("image")
+      reference = form.get("reference")
       prompt = form.get("prompt")
       precision = form.get(
         "precision", pipe.default if isinstance(pipe, EditorModels) else None
@@ -390,7 +411,10 @@ def create_app(
         raise ValueError(
           "Provide an image and an edit prompt (up to 4,096 characters)."
         )
-      if file.size is None or file.size > MAX_UPLOAD:
+      if reference is not None and not isinstance(reference, UploadFile):
+        raise ValueError("Reference must be an image file.")
+      uploads = [file] if reference is None else [file, reference]
+      if any(upload.size is None or upload.size > MAX_UPLOAD for upload in uploads):
         raise HTTPException(413, "Choose a file no larger than 24 MiB.")
       if raw_seed is None:
         seed = secrets.randbits(31)
@@ -404,8 +428,10 @@ def create_app(
         seed = int(raw_seed)
       else:
         raise ValueError("Seed must be between 0 and 2147483647.")
-      image = await anyio.to_thread.run_sync(read_image, file)
-      check_sizes([[image]], config=pipe.config)
+      images = [
+        await anyio.to_thread.run_sync(read_image, upload) for upload in uploads
+      ]
+      check_sizes([images], config=pipe.config)
     finally:
       await upload_request.close()
 
@@ -439,7 +465,7 @@ def create_app(
         publish("status", message="Encoding your reference and prompt…")
         with torch.inference_mode():
           result = model(
-            prompt.strip(), reference_images=[[image]], seed=seed, on_preview=preview
+            prompt.strip(), reference_images=[images], seed=seed, on_preview=preview
           )[0]
         if not stopped.is_set():
           publish(

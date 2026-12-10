@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import threading
+from dataclasses import replace
 
 import pytest
 from PIL import Image
@@ -65,6 +66,120 @@ def test_file_size_limit_excludes_multipart_overhead(monkeypatch):
         data={"prompt": "make it blue", "seed": "42"},
       )
       assert response.status_code == expected
+
+
+def test_two_images_are_ordered_and_primary_controls_output():
+  class TwoImageModel:
+    config = Ideogram4_6PipelineConfig()
+
+    def __call__(self, prompt, *, reference_images, **kwargs):
+      assert len(reference_images) == 1
+      primary, reference = reference_images[0]
+      assert primary.size == (513, 321) and primary.getpixel((0, 0)) == (255, 0, 0)
+      assert reference.size == (640, 512) and reference.getpixel((0, 0)) == (0, 128, 0)
+      return [primary]
+
+  encoded = io.BytesIO()
+  Image.new("RGB", (640, 512), "green").save(encoded, "PNG")
+  files = {**upload(), "reference": ("reference.png", encoded.getvalue(), "image/png")}
+  with TestClient(
+    create_app(TwoImageModel()),
+    base_url="http://localhost",
+    headers={"X-Editor-Request": "1"},
+  ) as client:
+    response = client.post("/api/edit", files=files, data={"prompt": "edit"})
+    assert response.status_code == 200
+    result = json.loads(response.text.splitlines()[-1])
+    assert result["type"] == "result"
+    assert (result["width"], result["height"]) == (513, 321)
+
+  config = TwoImageModel.config
+  primary = Image.new("RGB", (513, 321))
+  reference = Image.new("RGB", (640, 512))
+  assert editor.check_sizes(
+    [[primary, reference]], config=config
+  ) == editor.check_sizes([[primary]], config=config)
+
+
+@pytest.mark.parametrize("field", ["image", "reference", "prompt", "seed"])
+def test_duplicate_fields_are_rejected(field):
+  files = list(upload().items())
+  data = [("prompt", "make it blue"), ("seed", "42")]
+  if field in ("image", "reference"):
+    files.extend([(field, upload()["image"])] * (2 if field == "reference" else 1))
+  else:
+    data.append((field, "42" if field == "seed" else "make it blue"))
+  # Multipart fields can also be supplied as filename-less parts.
+  files.extend((name, (None, value)) for name, value in data)
+  with TestClient(
+    create_app(EditModel()),
+    base_url="http://localhost",
+    headers={"X-Editor-Request": "1"},
+  ) as client:
+    response = client.post("/api/edit", files=files)
+    assert response.status_code == 400
+    assert client.get("/api/health").json()["ready"]
+
+
+def test_misspelled_reference_is_rejected():
+  with TestClient(
+    create_app(EditModel()),
+    base_url="http://localhost",
+    headers={"X-Editor-Request": "1"},
+  ) as client:
+    response = client.post(
+      "/api/edit", files={**upload(), "ref": upload()["image"]}, data={"prompt": "edit"}
+    )
+    assert response.status_code == 400 and "reference" in response.json()["detail"]
+    assert client.get("/api/health").json()["ready"]
+
+
+def test_reference_validation_and_individual_size_limit(monkeypatch):
+  primary = upload()["image"]
+  monkeypatch.setattr(editor, "MAX_UPLOAD", len(primary[1]))
+  with TestClient(
+    create_app(EditModel()),
+    base_url="http://localhost",
+    headers={"X-Editor-Request": "1"},
+  ) as client:
+    for reference, expected in [
+      (("large.png", primary[1] + b"x"), 413),
+      (("bad.png", b"bad"), 400),
+      ((None, "not a file"), 400),
+    ]:
+      response = client.post(
+        "/api/edit",
+        files={"image": primary, "reference": reference},
+        data={"prompt": "make it blue", "seed": "42"},
+      )
+      assert response.status_code == expected
+      assert client.get("/api/health").json()["ready"]
+
+
+def test_combined_reference_token_limit_is_checked_before_render():
+  class LimitedModel:
+    config = replace(Ideogram4_6PipelineConfig(), max_reference_tokens=150)
+
+    def __call__(self, *args, **kwargs):
+      pytest.fail("invalid references must not reach the model")
+
+  primary = upload((320, 320))["image"]
+  assert editor.check_sizes(
+    [[Image.new("RGB", (320, 320))]], config=LimitedModel.config
+  )
+  with TestClient(
+    create_app(LimitedModel()),
+    base_url="http://localhost",
+    headers={"X-Editor-Request": "1"},
+  ) as client:
+    response = client.post(
+      "/api/edit",
+      files={"image": primary, "reference": primary},
+      data={"prompt": "edit"},
+    )
+    assert response.status_code == 400
+    assert "max_reference_tokens" in response.json()["detail"]
+    assert client.get("/api/health").json()["ready"]
 
 
 def test_local_editor_stream():

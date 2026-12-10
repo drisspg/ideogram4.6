@@ -219,6 +219,22 @@ def test_missing_native_prerequisite_preserves_resident(
     assert service.loaded == ["bf16"]
 
 
+def test_missing_opted_in_quack_preserves_resident(service, monkeypatch):
+  monkeypatch.setenv("IDEOGRAM_QUACK_FP8", "1")
+  monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+
+  def missing_quack(device):
+    raise RuntimeError("install the quack extra")
+
+  monkeypatch.setattr(editor, "quack_backend", missing_quack)
+  with service.start("--precision", "bf16") as client:
+    assert not client.get("/api/health").json()["precisions"]["fp8"]["available"]
+    failure = last_event(edit(client, "fp8"))
+    assert failure["type"] == "error" and "quack" in failure["message"]
+    assert last_event(edit(client))["type"] == "result"
+    assert service.loaded == ["bf16"]
+
+
 def test_incomplete_snapshot_and_arbitrary_precision_keep_resident(service, cache):
   with service.start("--precision", "bf16") as client:
     shard = cache["fp8"] / "transformer/shard2.safetensors"

@@ -22,14 +22,21 @@ run the Python command directly.
 
 The personal editor requires Python 3.11 or newer, keeps one pipeline resident,
 and processes one edit at a time.
-Upload a still PNG or JPEG, describe the change, and click **Generate edit**.
+Upload a still PNG or JPEG as **Image 1**, describe the change, and click **Generate edit**.
+Optionally add **Image 2** as a reference and refer to each image by number, e.g.
+“Give the jacket in image 1 the fabric from image 2.” Image 1 determines the output size.
 The output pane shows actual denoising previews every three steps. **Download PNG**
 saves the final image at the source dimensions, not the thumbnail resolution.
-After an edit finishes, click **Compare** to inspect the original and final PNG
-side by side. **1:1 pixels** shows native resolution; drag either image to pan
+After an edit finishes, click **Edit this result** to use it as Image 1 for the
+next instruction. Use **Versions** to revisit an earlier result or branch from it.
+This history stays in the current tab. Click **Compare** to see a version beside
+the source used for that step. **1:1 pixels** shows native resolution; drag either image to pan
 both together, or press **Fit** to see the whole image again.
-The upload limit is 24 MiB / 4 megapixels, with sides of 256–4096 pixels and
-an aspect ratio up to 6:1; the model also checks its 32-pixel edit grid.
+The browser fits oversized still PNGs and JPEGs (up to 100 megapixels) to the upload
+limits before sending them. It shows the editing dimensions under **Source**;
+only the copy is resized, and the output uses that copy's dimensions.
+Uploads must fit within 24 MiB and 4,194,304 pixels, with sides of 256–4096
+pixels and an aspect ratio up to 6:1. The model also checks its 32-pixel edit grid.
 Prompts and images stay on the Spark. Unlike the CLI's hosted options, this
 private editor does not use an external prompt enhancer or Hive screening.
 
@@ -43,7 +50,7 @@ ordinary PyTorch. The first request can pay a compilation cost.
 
 ### Choosing precision
 
-The editor's **Denoiser precision** menu selects the checkpoint **and** the
+Under **Advanced**, the **Denoiser precision** menu selects the checkpoint **and** the
 arithmetic used by its quantized denoiser projections. It loads one pipeline at
 a time. The first edit after a switch pays the reload cost. Models that are not
 fully cached are shown as unavailable; an uploaded prompt never triggers a
@@ -55,6 +62,11 @@ remote download.
 | NVFP4 | BF16 | Quantize the attention and MLP weights to packed E2M1 once at load. Dynamically quantize inputs to the same 4-bit format with a scale per 16 values. Both operands go into native block-scaled matmul. |
 | MXFP8 | BF16 | Quantize the same weights once, and inputs at each forward, to E4M3 with a shared power-of-two scale per 32 values. Both operands go into native block-scaled matmul. |
 | BF16 | BF16 | BF16 weights and activations, without quantization of these projections. |
+
+On Spark, install `.[quack]` and start the editor with `IDEOGRAM_QUACK_FP8=1`
+for the tested QuACK path on large row-scaled FP8 projections. It uses the same
+E4M3 activations, checkpoint weights and FP32 scales; smaller or untested shapes
+retain `torch._scaled_mm`. Without the opt-in the PyTorch path is unchanged.
 
 The released NF4 checkpoint uses a lookup table, not NVIDIA FP4. It is not an editor mode. NVFP4 here is a local conversion of the official BF16 denoiser, not a published NVIDIA-format checkpoint. Both block formats use a Triton packer that writes quantized values and hardware-layout scales together, followed by a PyTorch native block-scaled matrix multiply.
 
