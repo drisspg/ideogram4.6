@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import torch
 import torch.nn as nn
@@ -20,6 +21,13 @@ from ideogram4.constants import (
   OUTPUT_IMAGE_INDICATOR,
   QWEN3_VL_ACTIVATION_LAYERS,
 )
+
+if TYPE_CHECKING:
+  from ideogram4.checkpoint_fp8 import PackedFP8Rows
+
+  _NormPacker = Callable[
+    [torch.Tensor, torch.Tensor, torch.Tensor, float], PackedFP8Rows | None
+  ]
 
 
 @dataclass
@@ -64,6 +72,43 @@ def _apply_rotary_pos_emb(
   q_embed = (q * cos) + (_rotate_half(q) * sin)
   k_embed = (k * cos) + (_rotate_half(k) * sin)
   return q_embed, k_embed
+
+
+def _rmsnorm_qk_rotary(
+  q: torch.Tensor,
+  k: torch.Tensor,
+  q_weight: torch.Tensor,
+  k_weight: torch.Tensor,
+  cos: torch.Tensor,
+  sin: torch.Tensor,
+  q_eps: float,
+  k_eps: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+  q = F.rms_norm(q, q_weight.shape, q_weight, q_eps).transpose(1, 2)
+  k = F.rms_norm(k, k_weight.shape, k_weight, k_eps).transpose(1, 2)
+  return _apply_rotary_pos_emb(q, k, cos, sin)
+
+
+def _rmsnorm_gated_residual(
+  residual: torch.Tensor,
+  gate: torch.Tensor,
+  branch: torch.Tensor,
+  weight: torch.Tensor,
+  eps: float,
+) -> torch.Tensor:
+  return residual + gate * F.rms_norm(branch, weight.shape, weight, eps)
+
+
+def _supports_denoiser_fusion(x: torch.Tensor) -> bool:
+  # In particular, CPU Inductor does not preserve these eager BF16 boundaries.
+  return x.is_cuda and torch.version.cuda is not None
+
+
+def _pointwise_compiler():
+  # Preserve eager intermediate BF16 rounding within the fused region.
+  return torch.compile(
+    dynamic=True, fullgraph=True, options={"emulate_precision_casts": True}
+  )
 
 
 @dataclass
@@ -130,6 +175,19 @@ class Ideogram4_6RMSNorm(nn.Module):
     return F.rms_norm(x, self.weight.shape, self.weight, self.eps)
 
 
+def _prepare_projection_input(
+  x: torch.Tensor,
+  norm: Ideogram4_6RMSNorm,
+  modulation: torch.Tensor,
+  pack: _NormPacker | None,
+) -> torch.Tensor | PackedFP8Rows:
+  if pack is not None:
+    packed = pack(x, norm.weight, modulation, norm.eps)
+    if packed is not None:
+      return packed
+  return norm(x) * modulation
+
+
 class Ideogram4_6Attention(nn.Module):
   def __init__(self, hidden_size: int, num_heads: int, eps: float = 1e-5) -> None:
     super().__init__()
@@ -138,6 +196,22 @@ class Ideogram4_6Attention(nn.Module):
     self.num_heads = num_heads
     self.head_dim = hidden_size // num_heads
     self.apply_rotary = _apply_rotary_pos_emb
+    self.norm_qk_rotary: (
+      Callable[
+        [
+          torch.Tensor,
+          torch.Tensor,
+          torch.Tensor,
+          torch.Tensor,
+          torch.Tensor,
+          torch.Tensor,
+          float,
+          float,
+        ],
+        tuple[torch.Tensor, torch.Tensor],
+      ]
+      | None
+    ) = None
 
     self.qkv = nn.Linear(hidden_size, hidden_size * 3, bias=False)
     self.norm_q = Ideogram4_6RMSNorm(self.head_dim, eps=eps)
@@ -146,26 +220,33 @@ class Ideogram4_6Attention(nn.Module):
 
   def forward(
     self,
-    x: torch.Tensor,
+    x: torch.Tensor | PackedFP8Rows,
     segment_ids: torch.Tensor | None,
     cos: torch.Tensor,
     sin: torch.Tensor,
   ) -> torch.Tensor:
-    batch_size, seq_len, _ = x.shape
-
     qkv = self.qkv(x)
+    batch_size, seq_len, _ = qkv.shape
     qkv = qkv.view(batch_size, seq_len, 3, self.num_heads, self.head_dim)
     q, k, v = qkv.unbind(dim=2)
 
-    q = self.norm_q(q)
-    k = self.norm_k(k)
-
     # SDPA expects (B, num_heads, L, head_dim).
-    q = q.transpose(1, 2)
-    k = k.transpose(1, 2)
+    if self.norm_qk_rotary is not None and _supports_denoiser_fusion(q):
+      q, k = self.norm_qk_rotary(
+        q,
+        k,
+        self.norm_q.weight,
+        self.norm_k.weight,
+        cos,
+        sin,
+        self.norm_q.eps,
+        self.norm_k.eps,
+      )
+    else:
+      q = self.norm_q(q).transpose(1, 2)
+      k = self.norm_k(k).transpose(1, 2)
+      q, k = self.apply_rotary(q, k, cos, sin)
     v = v.transpose(1, 2)
-
-    q, k = self.apply_rotary(q, k, cos, sin)
 
     # Block-diagonal mask from segment ids: (B, 1, L, L), True = attend.
     attn_mask = None
@@ -189,15 +270,23 @@ class Ideogram4_6MLP(nn.Module):
     self.w3 = nn.Linear(dim, hidden_dim, bias=False)
     self.silu_mul: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None
     self.prepare_up_input: Callable[[torch.Tensor], object] | None = None
+    self.project_swiglu: (
+      Callable[[torch.Tensor, torch.Tensor], torch.Tensor | None] | None
+    ) = None
 
-  def _gated_up(self, x: torch.Tensor) -> torch.Tensor:
-    up_input = self.prepare_up_input(x) if self.prepare_up_input is not None else x
-    if self.silu_mul is None:
-      return F.silu(self.w1(up_input)) * self.w3(up_input)
-    return self.silu_mul(self.w1(up_input), self.w3(up_input))
-
-  def forward(self, x: torch.Tensor) -> torch.Tensor:
-    return self.w2(self._gated_up(x))
+  def forward(self, x: torch.Tensor | PackedFP8Rows) -> torch.Tensor:
+    up_input: object = x
+    if self.prepare_up_input is not None and isinstance(x, torch.Tensor):
+      up_input = self.prepare_up_input(x)
+    gate = self.w1(up_input)
+    if self.project_swiglu is None and self.silu_mul is None:
+      return self.w2(F.silu(gate) * self.w3(up_input))
+    up = self.w3(up_input)
+    if self.project_swiglu is not None:
+      out = self.project_swiglu(gate, up)
+      if out is not None:
+        return out
+    return self.w2((self.silu_mul or _silu_mul)(gate, up))
 
 
 class Ideogram4_6TransformerBlock(nn.Module):
@@ -217,8 +306,27 @@ class Ideogram4_6TransformerBlock(nn.Module):
     self.ffn_norm1 = Ideogram4_6RMSNorm(hidden_size, eps=norm_eps)
     self.attention_norm2 = Ideogram4_6RMSNorm(hidden_size, eps=norm_eps)
     self.ffn_norm2 = Ideogram4_6RMSNorm(hidden_size, eps=norm_eps)
+    self.pack_attention_input: _NormPacker | None = None
+    self.pack_mlp_input: _NormPacker | None = None
 
     self.adaln_modulation = nn.Linear(adanln_dim, 4 * hidden_size, bias=True)
+    self.norm_gated_residual: (
+      Callable[
+        [torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float], torch.Tensor
+      ]
+      | None
+    ) = None
+
+  def _add_gated_residual(
+    self,
+    residual: torch.Tensor,
+    gate: torch.Tensor,
+    branch: torch.Tensor,
+    norm: Ideogram4_6RMSNorm,
+  ) -> torch.Tensor:
+    if self.norm_gated_residual is not None and _supports_denoiser_fusion(branch):
+      return self.norm_gated_residual(residual, gate, branch, norm.weight, norm.eps)
+    return residual + gate * norm(branch)
 
   def forward(
     self,
@@ -236,14 +344,18 @@ class Ideogram4_6TransformerBlock(nn.Module):
     scale_mlp = 1.0 + scale_mlp
 
     attn_out = self.attention(
-      self.attention_norm1(x) * scale_msa,
+      _prepare_projection_input(
+        x, self.attention_norm1, scale_msa, self.pack_attention_input
+      ),
       segment_ids=segment_ids,
       cos=cos,
       sin=sin,
     )
-    x = x + gate_msa * self.attention_norm2(attn_out)
-    x = x + gate_mlp * self.ffn_norm2(self.feed_forward(self.ffn_norm1(x) * scale_mlp))
-    return x
+    x = self._add_gated_residual(x, gate_msa, attn_out, self.attention_norm2)
+    mlp_out = self.feed_forward(
+      _prepare_projection_input(x, self.ffn_norm1, scale_mlp, self.pack_mlp_input)
+    )
+    return self._add_gated_residual(x, gate_mlp, mlp_out, self.ffn_norm2)
 
 
 def _sinusoidal_embedding(
@@ -348,16 +460,34 @@ class Ideogram4_6Transformer(nn.Module):
 
   def compile_pointwise(self) -> None:
     """Fuse repeated rotary and SwiGLU operations without compiling quantized modules."""
-    # Preserve the intermediate BF16 rounding of eager products.
-    compile_pointwise = torch.compile(
-      dynamic=True, fullgraph=True, options={"emulate_precision_casts": True}
-    )
+    compile_pointwise = _pointwise_compiler()
     rotary = compile_pointwise(_apply_rotary_pos_emb)
     silu_mul = compile_pointwise(_silu_mul)
     for layer in self.layers:
       assert isinstance(layer, Ideogram4_6TransformerBlock)
       layer.attention.apply_rotary = rotary
       layer.feed_forward.silu_mul = silu_mul
+
+  def enable_denoiser_fusion(
+    self, *, gated_residual: bool = False, qk_rotary: bool = False
+  ) -> None:
+    """Opt in to experimental NVIDIA CUDA fusion for this transformer only.
+
+    Activations are additive. Q/K fusion replaces the rotary-only path when both
+    are enabled; neither option changes the SwiGLU or projection paths. Other
+    devices retain their existing paths.
+    """
+    if not (gated_residual or qk_rotary):
+      return
+    compile_pointwise = _pointwise_compiler()
+    residual = compile_pointwise(_rmsnorm_gated_residual) if gated_residual else None
+    rotary = compile_pointwise(_rmsnorm_qk_rotary) if qk_rotary else None
+    for layer in self.layers:
+      assert isinstance(layer, Ideogram4_6TransformerBlock)
+      if residual is not None:
+        layer.norm_gated_residual = residual
+      if rotary is not None:
+        layer.attention.norm_qk_rotary = rotary
 
   def prepare_conditioning(
     self,

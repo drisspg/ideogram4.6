@@ -6,13 +6,27 @@ from functools import cache
 from importlib import metadata
 from importlib.util import find_spec
 import json
+import math
 import os
+from typing import NamedTuple
 
 import torch
 import torch.nn.functional as F
 from torch import nn
 
+from ideogram4.modeling_ideogram4_6 import (
+  Ideogram4_6RMSNorm,
+  Ideogram4_6TransformerBlock,
+)
 from ideogram4.quantized_loading import FP8_E4M3_MAX, FP8_WEIGHT_DTYPE, Fp8Linear
+
+
+class PackedFP8Rows(NamedTuple):
+  """Trusted rowwise FP8 activations and FP32 scales, with the unpadded leading shape."""
+
+  activation: torch.Tensor
+  scale: torch.Tensor
+  row_shape: torch.Size
 
 
 def pack_rows_eager(rows: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -38,11 +52,14 @@ def _supports_fused_pack(device: torch.device) -> bool:
   )
 
 
+# One CTA holds one row: cover the 12288-wide MLP but not the 53248-wide
+# conditioning projection.
+_MAX_FUSED_PACK_FEATURES = 16384
+
+
 def pack_rows(rows: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-  # One CTA holds one row: cover the 12288-wide MLP but not the 53248-wide
-  # conditioning projection.
   if (
-    rows.shape[1] <= 16384
+    rows.shape[1] <= _MAX_FUSED_PACK_FEATURES
     and rows.dtype == torch.bfloat16
     and rows.is_contiguous()
     and not rows.requires_grad
@@ -202,17 +219,54 @@ class _CheckpointFP8Linear(nn.Module):
     self.register_buffer("bias", layer.bias)
     self.train(layer.training)
 
-  def forward(self, x: torch.Tensor) -> torch.Tensor:
+  def forward(self, x: torch.Tensor | PackedFP8Rows) -> torch.Tensor:
+    if isinstance(x, PackedFP8Rows):
+      return self.forward_packed(x.activation, x.scale, x.row_shape)
     if x.dtype != self.compute_dtype or x.device != self.weight.device:
       raise ValueError(f"expected a BF16 activation on {self.weight.device}")
     if x.shape[-1] != self.in_features:
       raise ValueError(f"expected {self.in_features} input features, got {x.shape[-1]}")
     rows = x.reshape(-1, self.in_features)
-    m = rows.size(0)
-    output_shape = (*x.shape[:-1], self.out_features)
-    if m == 0:
-      return x.new_empty(output_shape)
+    if rows.size(0) == 0:
+      return x.new_empty((*x.shape[:-1], self.out_features))
     activation, scale = pack_rows(rows)
+    return self.forward_packed(activation, scale, x.shape[:-1])
+
+  def forward_swiglu(self, gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor | None:
+    """Project fused SwiGLU rows, or return None so the caller can fall back."""
+    device = self.weight.device
+    if (
+      not 0 < self.in_features <= _MAX_FUSED_PACK_FEATURES
+      or gate.ndim == 0
+      or gate.size(-1) != self.in_features
+      or gate.shape != up.shape
+      or gate.dtype != self.compute_dtype
+      or up.dtype != self.compute_dtype
+      or gate.device != device
+      or up.device != device
+      or gate.requires_grad
+      or up.requires_grad
+      or not gate.is_contiguous()
+      or not up.is_contiguous()
+      or gate.is_neg()
+      or up.is_neg()
+      or not _supports_fused_pack(device)
+    ):
+      return None
+    from ideogram4.rowwise_fp8 import pack_rows as pack_rows_fused
+
+    k = self.in_features
+    activation, scale = pack_rows_fused(gate.view(-1, k), swiglu_up=up.view(-1, k))
+    return self.forward_packed(activation, scale, gate.shape[:-1])
+
+  def forward_packed(
+    self, activation: torch.Tensor, scale: torch.Tensor, row_shape: torch.Size
+  ) -> torch.Tensor:
+    """Project trusted row-packer outputs with the unpadded leading shape."""
+    m = math.prod(row_shape)
+    output_shape = (*row_shape, self.out_features)
+    if m == 0:
+      return activation.new_empty(output_shape, dtype=self.compute_dtype)
     backend = self.backend if QUACK_ROWS[0] <= m <= QUACK_ROWS[1] else "torch"
     if backend == "flex":
       result = flex_backend()(
@@ -258,3 +312,40 @@ def enable_checkpoint_fp8_compute(model: nn.Module) -> int:
   for name, replacement in replacements:
     model.set_submodule(name, replacement)
   return len(replacements)
+
+
+def enable_norm_pack(model: nn.Module) -> int:
+  """Opt in after checkpoint conversion; return the number of configured sites.
+
+  Select QKV and the shared w1/w3 input independently, only for checkpoint
+  rowwise FP8 projections. Ineligible inputs still use eager norm and modulation.
+  """
+  from ideogram4 import norm_fp8_pack
+
+  def pack(
+    x: torch.Tensor, weight: torch.Tensor, modulation: torch.Tensor, eps: float
+  ) -> PackedFP8Rows | None:
+    rows = norm_fp8_pack.maybe_pack_norm_fp8(x, weight, modulation, eps)
+    if rows is None:
+      return None
+    return PackedFP8Rows(*rows, x.shape[:-1])
+
+  sites = 0
+  for block in model.modules():
+    if not isinstance(block, Ideogram4_6TransformerBlock):
+      continue
+    attention = (
+      type(block.attention_norm1) is Ideogram4_6RMSNorm
+      and type(block.attention.qkv) is _CheckpointFP8Linear
+    )
+    mlp = block.feed_forward
+    shared_up = (
+      type(block.ffn_norm1) is Ideogram4_6RMSNorm
+      and type(mlp.w1) is _CheckpointFP8Linear
+      and type(mlp.w3) is _CheckpointFP8Linear
+      and mlp.prepare_up_input is None
+    )
+    block.pack_attention_input = pack if attention else None
+    block.pack_mlp_input = pack if shared_up else None
+    sites += attention + shared_up
+  return sites

@@ -348,13 +348,14 @@ def _supports_compiled_swish(device: torch.device) -> bool:
 
 
 def enable_compiled_vae_swish(model: nn.Module) -> int:
-  """Opt a loaded VAE into compiled BF16 swish on SM121; return its site count.
+  """Opt a loaded VAE into compiled BF16 swish; return the enabled module count.
 
-  Only contiguous BF16 activations in no-grad mode use the candidate.
+  Only contiguous BF16 activations in no-grad mode on SM121 with strict
+  Inductor pointwise math support use the candidate.
   """
-  sites = [module for module in model.modules() if isinstance(module, _WithSwish)]
+  blocks = [module for module in model.modules() if isinstance(module, _WithSwish)]
   param = next(model.parameters(), None)
-  if not sites or param is None or not _supports_compiled_swish(param.device):
+  if not blocks or param is None or not _supports_compiled_swish(param.device):
     return 0
   device = param.device
   # Strict CUDA sigmoid math plus the eager rounding between sigmoid and multiply.
@@ -375,9 +376,9 @@ def enable_compiled_vae_swish(model: nn.Module) -> int:
       return compiled(x)
     return swish(x)
 
-  for site in sites:
-    site.swish = dispatch
-  return len(sites)
+  for block in blocks:
+    block.swish = dispatch
+  return len(blocks)
 
 
 _NUM_RESOLUTIONS = 4
