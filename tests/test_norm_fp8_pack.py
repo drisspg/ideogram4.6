@@ -56,8 +56,8 @@ def test_pack_modulated_rows_compiles_offline_for_sm121(tmp_path, monkeypatch):
 )
 @pytest.mark.parametrize(
   ("row_shape", "modulation_rows"),
-  [((19,), (19,)), ((2, 9), (2, 1)), ((1, 6432), (1, 6432))],
-  ids=["matrix", "samplewise-padded", "production-tokenwise"],
+  [((19,), (19,)), ((2, 9), (2, 1)), ((2, 9), (2, 9)), ((1, 6432), (1, 6432))],
+  ids=["matrix", "samplewise-padded", "batched-tokenwise", "production-tokenwise"],
 )
 @torch.inference_mode()
 def test_norm_fp8_matches_eager_pack_and_projection(row_shape, modulation_rows):
