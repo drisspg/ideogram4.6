@@ -776,12 +776,14 @@ class Ideogram4_6Pipeline:
       # Segment id 1 for the whole (text + references + image) sample; padding stays -1.
       segment_ids[b, text_start:] = 1
 
+    # Consumers run on the same stream; these uploads need not wait on the host
+    # for the previously queued reference-image encode.
     inputs = {
-      "token_ids": token_ids.to(self.device),
-      "text_position_ids": text_position_ids.to(self.device),
-      "position_ids": position_ids.to(self.device),
-      "segment_ids": segment_ids.to(self.device),
-      "indicator": indicator.to(self.device),
+      "token_ids": token_ids.to(self.device, non_blocking=True),
+      "text_position_ids": text_position_ids.to(self.device, non_blocking=True),
+      "position_ids": position_ids.to(self.device, non_blocking=True),
+      "segment_ids": segment_ids.to(self.device, non_blocking=True),
+      "indicator": indicator.to(self.device, non_blocking=True),
       "ref_latents": ref_latents,
       "num_image_tokens": num_image_tokens,  # type: ignore[dict-item]
       "grid_h": grid_h,  # type: ignore[dict-item]
