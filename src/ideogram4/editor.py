@@ -35,8 +35,7 @@ from starlette.types import Message, Receive, Scope, Send
 
 from ideogram4.checkpoint_fp8 import (
   enable_checkpoint_fp8_compute,
-  quack_backend,
-  quack_requested,
+  resolve_fp8_backend,
 )
 from ideogram4.low_precision import enable_native_blocks, require_native_support
 from ideogram4.pipeline_ideogram4_6 import (
@@ -234,13 +233,9 @@ class EditorModels:
         "FP8 needs an NVIDIA CUDA device with compute capability "
         "9.0 or newer. Choose another precision."
       )
-    if (
-      kind == "fp8"
-      and quack_requested()
-      and torch.cuda.get_device_capability() == (12, 1)
-    ):
+    if kind == "fp8":
       try:
-        quack_backend(torch.device("cuda", torch.cuda.current_device()))
+        resolve_fp8_backend(torch.device("cuda"))
       except RuntimeError as exc:
         raise ValueError(str(exc)) from exc
     override = self.weights if kind == self.default else None

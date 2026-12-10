@@ -59,11 +59,67 @@ QUACK_SHAPES = {(4608, 12288), (12288, 4608), (4608, 13824), (4608, 4608)}
 QUACK_ROWS = (4096, 24576)
 
 
-def quack_requested() -> bool:
-  value = os.environ.get("IDEOGRAM_QUACK_FP8", "0")
-  if value not in ("0", "1"):
+def requested_fp8_backend() -> str:
+  backend = os.environ.get("IDEOGRAM_FP8_BACKEND")
+  if backend is not None:
+    if backend not in {"auto", "torch", "flex", "quack"}:
+      raise ValueError("IDEOGRAM_FP8_BACKEND must be auto, torch, flex or quack")
+    return backend
+  legacy = os.environ.get("IDEOGRAM_QUACK_FP8")
+  if legacy is None:
+    return "auto"
+  if legacy not in {"0", "1"}:
     raise ValueError("IDEOGRAM_QUACK_FP8 must be 0 or 1")
-  return value == "1"
+  return "quack" if legacy == "1" else "torch"
+
+
+@cache
+def _has_flex_build() -> bool:
+  # The scale expression must see the FP32 accumulator, not the eager FP8 mm result.
+  return (
+    torch.version.git_version == "bb6a67499572a6101c53a0e26cb0f0df45793794"
+    and find_spec("cutlass") is not None
+    and find_spec("tvm_ffi") is not None
+    and find_spec("torch._higher_order_ops.flex_gemm") is not None
+  )
+
+
+@cache
+def flex_backend():
+  from torch._higher_order_ops.flex_gemm import flex_gemm  # type: ignore[import-not-found]
+
+  def scaled(a, b, sa, sb):
+    if not torch.compiler.is_compiling():
+      raise RuntimeError("FP8 FlexGEMM must run compiled to scale before rounding")
+    return flex_gemm(
+      torch.mm,
+      (a, b),
+      lambda acc: (acc * sa * sb).to(torch.bfloat16),
+      kernel_options={"backend": "QUACK"},
+    )
+
+  return torch.compile(scaled, fullgraph=True, dynamic=True)
+
+
+def resolve_fp8_backend(device: torch.device) -> str:
+  selected = requested_fp8_backend()
+  if (
+    selected == "torch"
+    or device.type != "cuda"
+    or torch.version.cuda is None
+    or torch.cuda.get_device_capability(device) != (12, 1)
+  ):
+    return "torch"
+  if selected == "quack":
+    quack_backend(device)
+    return "quack"
+  if _has_flex_build():
+    return "flex"
+  if selected == "flex":
+    raise RuntimeError(
+      "Spark FlexGEMM requires the verified PyTorch 2.17.0.dev20261209 nightly, CuTeDSL and TVM FFI"
+    )
+  return "torch"
 
 
 def supports_quack(device: torch.device, k: int, n: int) -> bool:
@@ -92,7 +148,7 @@ def quack_backend(device: torch.device):
     return scaled_mm, default_config(device)
   except (ImportError, metadata.PackageNotFoundError, ValueError, OSError) as exc:
     raise RuntimeError(
-      "IDEOGRAM_QUACK_FP8=1 requires the pinned QuACK installation; "
+      "The direct FP8 backend requires the pinned QuACK installation; "
       "install the project with the quack extra (Python 3.11+ and CUDA 13)."
     ) from exc
 
@@ -103,7 +159,7 @@ class _CheckpointFP8Linear(nn.Module):
   bias: torch.Tensor | None
   compute_dtype = torch.bfloat16
 
-  def __init__(self, layer: Fp8Linear, name: str, use_quack: bool = False) -> None:
+  def __init__(self, layer: Fp8Linear, name: str) -> None:
     super().__init__()
     n, k = layer.out_features, layer.in_features
     device = layer.weight.device
@@ -138,9 +194,9 @@ class _CheckpointFP8Linear(nn.Module):
       )
     self.in_features = k
     self.out_features = n
-    self.use_quack = use_quack and supports_quack(device, k, n)
-    if self.use_quack:
-      quack_backend(device)
+    self.backend = (
+      resolve_fp8_backend(device) if supports_quack(device, k, n) else "torch"
+    )
     self.register_buffer("weight", layer.weight)
     self.register_buffer("weight_scale", layer.weight_scale)
     self.register_buffer("bias", layer.bias)
@@ -157,7 +213,12 @@ class _CheckpointFP8Linear(nn.Module):
     if m == 0:
       return x.new_empty(output_shape)
     activation, scale = pack_rows(rows)
-    if self.use_quack and QUACK_ROWS[0] <= m <= QUACK_ROWS[1]:
+    backend = self.backend if QUACK_ROWS[0] <= m <= QUACK_ROWS[1] else "torch"
+    if backend == "flex":
+      result = flex_backend()(
+        activation, self.weight.t(), scale, self.weight_scale[None, :]
+      )[:m]
+    elif backend == "quack":
       scaled_mm, config = quack_backend(activation.device)
       result = scaled_mm(
         activation,
@@ -188,9 +249,9 @@ def enable_checkpoint_fp8_compute(model: nn.Module) -> int:
   Ordinary linears are untouched. Reject unsupported checkpoint layouts and
   devices before replacing any layer, rather than silently running BF16 GEMMs.
   """
-  use_quack = quack_requested()
+  requested_fp8_backend()  # Validate configuration even for an empty checkpoint.
   replacements = [
-    (name, _CheckpointFP8Linear(layer, name, use_quack))
+    (name, _CheckpointFP8Linear(layer, name))
     for name, layer in model.named_modules()
     if isinstance(layer, Fp8Linear)
   ]

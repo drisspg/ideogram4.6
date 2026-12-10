@@ -144,9 +144,17 @@ def compute_roofs(mode: str, trace: bool) -> None:
       verify_kernel(gemm, **labels)
 
 
-def quack_row_ab(trace: bool) -> None:
+def quack_row_ab(trace: bool, include_flex: bool = False) -> None:
   """Compare native row-FP8 GEMMs with the same packed operands and output type."""
-  from ideogram4.checkpoint_fp8 import pack_rows, quack_backend
+  from ideogram4.checkpoint_fp8 import (
+    _has_flex_build,
+    flex_backend,
+    pack_rows,
+    quack_backend,
+  )
+
+  if include_flex and not _has_flex_build():
+    raise RuntimeError("--flex-row-ab requires the verified Spark nightly build")
 
   shapes = [(d, d, d) for d in (4096, 8192)]
   for m in (1302, 4096, 6425, 8192, 12033):
@@ -179,6 +187,10 @@ def quack_row_ab(trace: bool) -> None:
       Stage(name, fn, size, 2 * m * n * k)
       for name, fn in (("torch", baseline), ("quack", trial))
     ]
+    if include_flex:
+      flex = partial(flex_backend(), a, w.T, sa, sw.T)
+      torch.testing.assert_close(flex(), trial(), rtol=0, atol=0)
+      stages.append(Stage("flex", flex, size, 2 * m * n * k))
     if trace:
       for stage in stages:
         verify_kernel(stage.fn, stage=stage.name, **labels)
@@ -345,6 +357,11 @@ def main() -> None:
     action="store_true",
     help="only compare official row-scaled FP8 GEMM backends (requires the quack extra)",
   )
+  parser.add_argument(
+    "--flex-row-ab",
+    action="store_true",
+    help="also compare the compiled FlexGEMM backend (verified nightly + quack extra)",
+  )
   args = parser.parse_args()
   if not args.run:
     parser.print_help()
@@ -365,8 +382,8 @@ def main() -> None:
     spec_GBs=273,
     byte_model="tensor read+write passes, not measured DRAM transactions",
   )
-  if args.quack_row_ab:
-    quack_row_ab(args.trace)
+  if args.quack_row_ab or args.flex_row_ab:
+    quack_row_ab(args.trace, include_flex=args.flex_row_ab)
     return
   bandwidth()
   for mode in ("bf16", "fp8_row", "nvfp4", "mxfp8"):

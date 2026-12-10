@@ -219,18 +219,21 @@ def test_missing_native_prerequisite_preserves_resident(
     assert service.loaded == ["bf16"]
 
 
-def test_missing_opted_in_quack_preserves_resident(service, monkeypatch):
-  monkeypatch.setenv("IDEOGRAM_QUACK_FP8", "1")
-  monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+@pytest.mark.parametrize("backend", ["flex", "quack"])
+def test_unavailable_fp8_backend_preserves_resident(service, monkeypatch, backend):
+  from ideogram4 import checkpoint_fp8
+
+  monkeypatch.setenv("IDEOGRAM_FP8_BACKEND", backend)
+  monkeypatch.setattr(checkpoint_fp8, "_has_flex_build", lambda: False)
 
   def missing_quack(device):
     raise RuntimeError("install the quack extra")
 
-  monkeypatch.setattr(editor, "quack_backend", missing_quack)
+  monkeypatch.setattr(checkpoint_fp8, "quack_backend", missing_quack)
   with service.start("--precision", "bf16") as client:
     assert not client.get("/api/health").json()["precisions"]["fp8"]["available"]
     failure = last_event(edit(client, "fp8"))
-    assert failure["type"] == "error" and "quack" in failure["message"]
+    assert failure["type"] == "error" and backend in failure["message"].lower()
     assert last_event(edit(client))["type"] == "result"
     assert service.loaded == ["bf16"]
 

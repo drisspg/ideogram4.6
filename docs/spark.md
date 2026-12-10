@@ -63,10 +63,17 @@ remote download.
 | MXFP8 | BF16 | Quantize the same weights once, and inputs at each forward, to E4M3 with a shared power-of-two scale per 32 values. Both operands go into native block-scaled matmul. |
 | BF16 | BF16 | BF16 weights and activations, without quantization of these projections. |
 
-On Spark, install `.[quack]` and start the editor with `IDEOGRAM_QUACK_FP8=1`
-for the tested QuACK path on large row-scaled FP8 projections. It uses the same
-E4M3 activations, checkpoint weights and FP32 scales; smaller or untested shapes
-retain `torch._scaled_mm`. Without the opt-in the PyTorch path is unchanged.
+On GB10, the verified [PyTorch nightly](spark-nightly.md) defaults to compiled
+FlexGEMM with the QuACK backend for the four measured large FP8 projection
+shapes. It multiplies the FP32 accumulator by the activation-row and
+weight-column scales *before* storing BF16. The editor does not run this
+expression eagerly: an eager FP8 intermediate would change the answer.
+Short sequences and untested shapes retain `torch._scaled_mm`.
+
+`IDEOGRAM_FP8_BACKEND=auto` (default) uses PyTorch on other builds. To
+compare on Spark, select `flex`, `quack` (standalone pinned `.[quack]`), or
+`torch` before loading the checkpoint. The old `IDEOGRAM_QUACK_FP8=1`
+continues to select standalone QuACK unless the new setting is present.
 
 The released NF4 checkpoint uses a lookup table, not NVIDIA FP4. It is not an editor mode. NVFP4 here is a local conversion of the official BF16 denoiser, not a published NVIDIA-format checkpoint. Both block formats use a Triton packer that writes quantized values and hardware-layout scales together, followed by a PyTorch native block-scaled matrix multiply.
 

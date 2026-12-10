@@ -164,3 +164,22 @@ edit; using it for all five main projections per block achieved 18.22 s.
 Kept the PyTorch path for small shapes instead of enabling QuACK everywhere.
 Reproduce the GEMM comparison with `examples/bench_spark_roofline.py --run
 --quack-row-ab --trace` on a reserved GB10 with the project `quack` extra.
+
+### Nightly FlexGEMM versus standalone QuACK
+
+On [the pinned CUDA 13.2 nightly](../spark-nightly.md), the large official
+FP8 path uses `torch.compile` and FlexGEMM's QuACK backend. Its epilogue applies
+the two real FP32 scales to the accumulator before converting to BF16. A
+precision witness on GB10 returned **109**, not the **112** produced by first
+rounding an unscaled matrix product to FP8.
+
+On the same resident model and input, the 12-step 1024×1280 jacket edit took
+**17.88 s direct vs 18.06 s Flex** (one warm pair; first preview 4.75 vs
+4.79 s). All four previews, the pre-snapback RGB and the final RGB matched
+exactly between these two nightly routes. The 1-step warmup executed 170 Flex
+calls. The ~2× improvement above is over the original PyTorch path, **not**
+another doubling over standalone QuACK. Fixed-pointer graph medians for the
+compiled dynamic-shape path at 6432×12288×4608 (M×N×K) were 4.021 vs
+4.035 ms direct. Reproduce the shape sweep with `--run --flex-row-ab` on
+a reserved Spark. Neither the kernel times nor equivalence on the same nightly
+establish image equivalence between different PyTorch versions.
