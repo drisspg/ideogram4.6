@@ -1,3 +1,6 @@
+import sys
+from types import SimpleNamespace
+
 import pytest
 import torch
 from torch import nn
@@ -83,6 +86,22 @@ def test_packed_rows_match_checkpoint_arithmetic(
   assert q[1, :5].view(torch.uint8).tolist() == [126, 56, 58, 186, 128]
   assert (scale[19:] == torch.finfo(torch.float32).tiny).all()
   assert not q[19:].view(torch.uint8).any()
+
+
+def test_negative_view_uses_eager_pack(monkeypatch):
+  storage = torch.tensor([[0.0, -1.0, 2.0, -4.0]], dtype=torch.bfloat16)
+  rows = torch._neg_view(storage)
+  assert rows.is_contiguous() and rows.is_neg()
+  monkeypatch.setattr("ideogram4.checkpoint_fp8._supports_fused_pack", lambda _: True)
+  monkeypatch.setitem(
+    sys.modules,
+    "ideogram4.rowwise_fp8",
+    SimpleNamespace(pack_rows=lambda _: pytest.fail("unexpected fused pack")),
+  )
+  q, scale = pack_rows(rows)
+  ref_q, ref_scale = pack_rows_eager(-storage)
+  torch.testing.assert_close(q.view(torch.uint8), ref_q.view(torch.uint8))
+  torch.testing.assert_close(scale, ref_scale, rtol=0, atol=0)
 
 
 @torch.inference_mode()

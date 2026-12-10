@@ -62,6 +62,7 @@ def pack_rows(rows: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     rows.shape[1] <= _MAX_FUSED_PACK_FEATURES
     and rows.dtype == torch.bfloat16
     and rows.is_contiguous()
+    and not rows.is_neg()
     and not rows.requires_grad
     and _supports_fused_pack(rows.device)
   ):

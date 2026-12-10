@@ -10,12 +10,21 @@ from ideogram4.quantized_loading import Fp8Linear
 
 @pytest.mark.parametrize(
   "backend,legacy,expected",
-  [(None, None, "auto"), (None, "0", "torch"), (None, "1", "quack"),
-   ("auto", "1", "auto"), ("flex", "0", "flex"), ("quack", None, "quack"),
-   ("torch", None, "torch")],
+  [
+    (None, None, "auto"),
+    (None, "0", "torch"),
+    (None, "1", "quack"),
+    ("auto", "1", "auto"),
+    ("flex", "0", "flex"),
+    ("quack", None, "quack"),
+    ("torch", None, "torch"),
+  ],
 )
 def test_backend_configuration(monkeypatch, backend, legacy, expected):
-  for name, value in (("IDEOGRAM_FP8_BACKEND", backend), ("IDEOGRAM_QUACK_FP8", legacy)):
+  for name, value in (
+    ("IDEOGRAM_FP8_BACKEND", backend),
+    ("IDEOGRAM_QUACK_FP8", legacy),
+  ):
     if value is None:
       monkeypatch.delenv(name, raising=False)
     else:
@@ -23,7 +32,9 @@ def test_backend_configuration(monkeypatch, backend, legacy, expected):
   assert fp8.requested_fp8_backend() == expected
 
 
-@pytest.mark.parametrize("name,value", [("IDEOGRAM_FP8_BACKEND", "bad"), ("IDEOGRAM_QUACK_FP8", "yes")])
+@pytest.mark.parametrize(
+  "name,value", [("IDEOGRAM_FP8_BACKEND", "bad"), ("IDEOGRAM_QUACK_FP8", "yes")]
+)
 def test_invalid_backend_configuration(monkeypatch, name, value):
   monkeypatch.delenv("IDEOGRAM_FP8_BACKEND", raising=False)
   monkeypatch.delenv("IDEOGRAM_QUACK_FP8", raising=False)
@@ -161,7 +172,10 @@ def test_gpu_production_quack(monkeypatch):
 )
 @torch.inference_mode()
 def test_gpu_flex_precision_and_fresh_scale_captures(monkeypatch):
-  assert torch.version.cuda is not None and torch.cuda.get_device_capability() == (12, 1)
+  assert torch.version.cuda is not None and torch.cuda.get_device_capability() == (
+    12,
+    1,
+  )
   monkeypatch.setenv("IDEOGRAM_FP8_BACKEND", "flex")
   monkeypatch.setattr(fp8, "QUACK_SHAPES", {(512, 144)})
   monkeypatch.setattr(fp8, "QUACK_ROWS", (160, 160))
@@ -184,8 +198,13 @@ def test_gpu_flex_precision_and_fresh_scale_captures(monkeypatch):
     model[0].weight_scale = torch.full_like(model[0].weight_scale, weight_scale)
     actual = model(x)
     expected = direct(
-      activation, model[0].weight.t(), sa=scales.view(-1),
-      sb=model[0].weight_scale, out_dtype=torch.bfloat16, tuned=False, config=config,
+      activation,
+      model[0].weight.t(),
+      sa=scales.view(-1),
+      sb=model[0].weight_scale,
+      out_dtype=torch.bfloat16,
+      tuned=False,
+      config=config,
     )["D"]
     flex = fp8.flex_backend()(
       activation, model[0].weight.t(), scales, model[0].weight_scale[None, :]
