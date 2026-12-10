@@ -1,4 +1,4 @@
-"""Compare opt-in Spark FP8 fusion candidates to the same warmed, unfused edit.
+"""Compare two sets of Spark FP8 fusions on the same warmed edit.
 
 Use an exclusive GPU reservation and a new output directory. Each backend is
 warmed outside timing. The default measures A/B then B/A; in both cases the
@@ -9,9 +9,8 @@ On the pinned stable SM121 runtime, use `--fusion residual-aten --trace` to
 verify one `_aten_gated_residual` launch per `fusion/residual-aten` scope
 (two scopes per block, 68 for the official checkpoint). In the editor, use
 `--fp8-fusion residual-aten` instead of `--fp8-fusion residual`. For a comparison
-against all six deployed fusions, use the same five other regions in both arms
-and call `trace_regions` and `check_kernel_trace` with each arm's activation
-counts. The standalone CLI uses no extra fusions in A.
+against the original six fusions, repeat `--baseline-fusion` for each region
+in A and `--fusion` for each region in B. By default A uses no optional regions.
 """
 
 import argparse
@@ -218,6 +217,7 @@ def run(args):
   log(
     kind="contract",
     regions=args.fusion,
+    baseline_regions=sorted(set(args.baseline_fusion)),
     order=order,
     case=args.case,
     size=size,
@@ -261,7 +261,9 @@ def run(args):
       gc.collect()
       torch.cuda.empty_cache()
       pipe = EditorModels(config=config).select("fp8")
-      counts = activate_spark_fusions(pipe, set(args.fusion) if v == "B" else set())
+      counts = activate_spark_fusions(
+        pipe, set(args.fusion if v == "B" else args.baseline_fusion)
+      )
       log(kind="configured", variant=v, modules=counts)
       sample(v, 1, "short_warm")
       if args.trace and v not in traced:
@@ -297,6 +299,7 @@ def run(args):
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--fusion", choices=REGIONS, action="append", required=True)
+  parser.add_argument("--baseline-fusion", choices=REGIONS, action="append", default=[])
   parser.add_argument("--case", choices=("balcony", "jacket"), default="balcony")
   parser.add_argument("--repeats", type=int, default=1, help="Number of ABBA sets")
   parser.add_argument(

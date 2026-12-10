@@ -13,6 +13,30 @@ The selected version keeps weighted RMSNorm native. It combines the two Q/K copi
 
 To reproduce on the serving stack use `.venv/bin/python`, `IDEOGRAM_FP8_BACKEND=quack` and add `--fusion residual --fusion qk` to the benchmark command below. The editor accepts the same six region names via repeatable `--fp8-fusion` flags. Final stable traces and timing logs are under `~/agent_space/ideogram46-gb10-fp8-trace/six-fusions-stable/`.
 
+## What helped after the six fusions?
+
+Each row compares **one replacement** against the same six-region configuration. Timings are median seconds for fixed 12-step edits (two samples per arm, ABBA, no profiler). All preview, raw and final RGB hashes matched. Kernel counts are from separate warmed one-step traces, not from the timed runs.
+
+| Replacement | CUDA kernels | Balcony, six → replacement | Jacket, six → replacement |
+|---|---:|---:|---:|
+| Stable RMSNorm inside modulation + FP8 pack (prototype) | 4163 → 4095 | 16.632 → 16.360 s | 3.226 → 3.261 s |
+| Stable RMSNorm inside gated residual (`b7137ed`) | 4163 → 4095 | 16.657 → 16.137 s | 3.185 → 3.123 s |
+| Write the second VAE swish directly in the next convolution's layout (prototype) | 4163 → 4049 | 16.583 → 16.978 s | 3.179 → 3.215 s |
+
+Only the gated residual won on both fixtures. The one-step trace shows 68 pairs of native RMSNorm and compiled multiply/add replaced by 68 `_aten_gated_residual` launches. A separate prototype ABBA also won (2.4% and 1.2% lower latency). The VAE layout change eliminated 114 transforms but **increased** full-edit time. Neither that version nor the full RMSNorm/FP8 pack is selected.
+
+To reproduce the incremental comparison on the pinned stable SM121 runtime with cached weights and `IDEOGRAM_FP8_BACKEND=quack`:
+
+```bash
+arms=(--baseline-fusion residual --fusion residual-aten)
+for region in qk text vae swiglu-pack norm-pack; do
+  arms+=(--baseline-fusion "$region" --fusion "$region")
+done
+gpu-run --no-wait 0 -- .venv/bin/python examples/bench_spark_fusions.py "${arms[@]}" \
+  --case balcony --probe --trace --output /tmp/residual-probe
+# For timings, drop --probe and --trace and choose a new output directory for each case.
+```
+
 ## Earlier four-region experiment
 
 The text dequant, VAE swish, SwiGLU pack and norm pack bundle was the first to pass exact-image checks on nightly. The residual and Q/K implementations tested in this first round replaced RMSNorm and were rejected; they are not the revised implementations selected above.
