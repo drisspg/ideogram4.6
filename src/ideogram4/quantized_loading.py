@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable
 
 import bitsandbytes as bnb
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils._triton import has_triton_package
 
 
 _BNB_SIBLING_SUFFIXES = (
@@ -158,6 +160,15 @@ def is_fp8_state_dict(state_dict: dict[str, torch.Tensor]) -> bool:
   )
 
 
+def _dequant_fp8_weight(
+  weight: torch.Tensor, scale: torch.Tensor, dtype: torch.dtype
+) -> torch.Tensor:
+  return weight.to(dtype) * scale.to(dtype).unsqueeze(1)
+
+
+_Dequantize = Callable[[torch.Tensor, torch.Tensor, torch.dtype], torch.Tensor]
+
+
 class Fp8Linear(nn.Module):
   """Linear layer holding an e4m3 float8 weight + per-row float32 scale.
 
@@ -181,6 +192,7 @@ class Fp8Linear(nn.Module):
     self.in_features = in_features
     self.out_features = out_features
     self.compute_dtype = compute_dtype
+    self._compiled_dequant: tuple[torch.device, _Dequantize] | None = None
     self.register_buffer(
       "weight",
       torch.empty(out_features, in_features, dtype=FP8_WEIGHT_DTYPE),
@@ -192,9 +204,57 @@ class Fp8Linear(nn.Module):
       self.bias = None
 
   def forward(self, x: torch.Tensor) -> torch.Tensor:
-    w = self.weight.to(x.dtype) * self.weight_scale.to(x.dtype).unsqueeze(1)
+    dequantize: _Dequantize = _dequant_fp8_weight
+    if self._compiled_dequant is not None:
+      device, compiled = self._compiled_dequant
+      if (
+        x.device == self.weight.device == self.weight_scale.device == device
+        and x.dtype == torch.bfloat16
+        and self.weight.dtype == FP8_WEIGHT_DTYPE
+        and self.weight_scale.dtype == torch.float32
+        and self.weight.is_contiguous()
+        and self.weight_scale.is_contiguous()
+        and not torch.is_grad_enabled()
+      ):
+        dequantize = compiled
+    w = dequantize(self.weight, self.weight_scale, x.dtype)
     bias = self.bias.to(x.dtype) if self.bias is not None else None
     return F.linear(x, w, bias)
+
+
+def _supports_compiled_dequant(device: torch.device) -> bool:
+  return (
+    device.type == "cuda"
+    and torch.version.cuda is not None
+    and has_triton_package()
+    and torch.cuda.get_device_capability(device) == (12, 1)
+  )
+
+
+def enable_compiled_fp8_dequant(model: nn.Module) -> int:
+  """Opt loaded FP8 layers into compiled BF16 dequantization on SM121.
+
+  Returns the number of enabled layers. The linear itself and other contexts
+  (e.g. FP32 input or grad mode) still use eager operations.
+  """
+  layers = [layer for layer in model.modules() if isinstance(layer, Fp8Linear)]
+  devices = {layer.weight.device for layer in layers}
+  supported = {device for device in devices if _supports_compiled_dequant(device)}
+  if not supported:
+    return 0
+  # Preserve the FP32 scale's BF16 rounding before multiplication.
+  dequantize = torch.compile(
+    _dequant_fp8_weight,
+    dynamic=True,
+    fullgraph=True,
+    options={"emulate_precision_casts": True},
+  )
+  count = 0
+  for layer in layers:
+    if layer.weight.device in supported:
+      layer._compiled_dequant = (layer.weight.device, dequantize)
+      count += 1
+  return count
 
 
 def swap_linears_to_fp8(

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import torch
 from einops import rearrange
 from torch import Tensor, nn
+from torch.utils._triton import has_triton_package
 
 
 @dataclass
@@ -24,6 +26,12 @@ class AutoEncoderParams:
 
 def swish(x: Tensor) -> Tensor:
   return x * torch.sigmoid(x)
+
+
+class _WithSwish(nn.Module):
+  def __init__(self) -> None:
+    super().__init__()
+    self.swish: Callable[[Tensor], Tensor] = swish
 
 
 class AttnBlock(nn.Module):
@@ -58,7 +66,7 @@ class AttnBlock(nn.Module):
     return x + self.proj_out(self.attention(x))
 
 
-class ResnetBlock(nn.Module):
+class ResnetBlock(_WithSwish):
   def __init__(self, in_channels: int, out_channels: int):
     super().__init__()
     self.in_channels = in_channels
@@ -85,11 +93,11 @@ class ResnetBlock(nn.Module):
   def forward(self, x):
     h = x
     h = self.norm1(h)
-    h = swish(h)
+    h = self.swish(h)
     h = self.conv1(h)
 
     h = self.norm2(h)
-    h = swish(h)
+    h = self.swish(h)
     h = self.conv2(h)
 
     if self.in_channels != self.out_channels:
@@ -122,7 +130,7 @@ class Upsample(nn.Module):
     return x
 
 
-class Encoder(nn.Module):
+class Encoder(_WithSwish):
   def __init__(
     self,
     resolution: int,
@@ -196,13 +204,13 @@ class Encoder(nn.Module):
     h = self.mid.block_2(h)  # type: ignore[operator]
     # end
     h = self.norm_out(h)
-    h = swish(h)
+    h = self.swish(h)
     h = self.conv_out(h)
     h = self.quant_conv(h)
     return h
 
 
-class Decoder(nn.Module):
+class Decoder(_WithSwish):
   def __init__(
     self,
     ch: int,
@@ -286,7 +294,7 @@ class Decoder(nn.Module):
 
     # end
     h = self.norm_out(h)
-    h = swish(h)
+    h = self.swish(h)
     h = self.conv_out(h)
     return h
 
@@ -323,6 +331,53 @@ class AutoEncoder(nn.Module):
       affine=False,
       track_running_stats=True,
     )
+
+
+def _supports_compiled_swish(device: torch.device) -> bool:
+  if (
+    device.type != "cuda"
+    or torch.version.cuda is None
+    or not has_triton_package()
+    or torch.cuda.get_device_capability(device) != (12, 1)
+  ):
+    return False
+
+  from torch._inductor import list_options
+
+  return "strict_pointwise" in list_options()
+
+
+def enable_compiled_vae_swish(model: nn.Module) -> int:
+  """Opt a loaded VAE into compiled BF16 swish on SM121; return its site count.
+
+  Only contiguous BF16 activations in no-grad mode use the candidate.
+  """
+  sites = [module for module in model.modules() if isinstance(module, _WithSwish)]
+  param = next(model.parameters(), None)
+  if not sites or param is None or not _supports_compiled_swish(param.device):
+    return 0
+  device = param.device
+  # Strict CUDA sigmoid math plus the eager rounding between sigmoid and multiply.
+  compiled = torch.compile(
+    swish,
+    dynamic=True,
+    fullgraph=True,
+    options={"strict_pointwise": True, "emulate_precision_casts": True},
+  )
+
+  def dispatch(x: Tensor) -> Tensor:
+    if (
+      x.device == device
+      and x.dtype == torch.bfloat16
+      and x.is_contiguous()
+      and not torch.is_grad_enabled()
+    ):
+      return compiled(x)
+    return swish(x)
+
+  for site in sites:
+    site.swish = dispatch
+  return len(sites)
 
 
 _NUM_RESOLUTIONS = 4
