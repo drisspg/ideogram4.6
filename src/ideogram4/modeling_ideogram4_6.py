@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Literal
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.nn.modules import module as nn_module
+from torch.utils import _triton
 
 from ideogram4.constants import (
   INPUT_IMAGE_LATENT_INDICATOR,
@@ -292,13 +294,35 @@ class Ideogram4_6TransformerBlock(nn.Module):
     branch: torch.Tensor,
     norm: Ideogram4_6RMSNorm,
   ) -> torch.Tensor:
-    if self.aten_gated_residual is not None and type(norm) is Ideogram4_6RMSNorm:
+    # The fused kernel bypasses norm(branch), including its hook dispatch.
+    if (
+      self.aten_gated_residual is not None
+      and type(norm) is Ideogram4_6RMSNorm
+      and not (
+        norm._forward_pre_hooks
+        or norm._forward_hooks
+        or nn_module._global_forward_pre_hooks
+        or nn_module._global_forward_hooks
+      )
+    ):
       result = self.aten_gated_residual(residual, gate, branch, norm.weight, norm.eps)
       if result is not None:
         return result
     # Keep the native weighted reduction and its BF16 rounding boundary.
     normalized = norm(branch)
-    if self.gated_residual is not None and _supports_denoiser_fusion(branch):
+    if (
+      self.gated_residual is not None
+      and _supports_denoiser_fusion(branch)
+      # Compiled pointwise ops may discard names; Dynamo cannot trace has_names().
+      and (
+        torch.compiler.is_compiling()
+        or not (
+          residual.has_names()
+          or gate.has_names()
+          or isinstance(normalized, torch.Tensor) and normalized.has_names()
+        )
+      )
+    ):
       return self.gated_residual(residual, gate, normalized)
     return _gated_residual(residual, gate, normalized)
 
@@ -458,7 +482,7 @@ class Ideogram4_6Transformer(nn.Module):
     residual = compile_pointwise(_gated_residual) if gated_residual else None
     rotary = compile_pointwise(_apply_rotary_pos_emb) if qk_rotary else None
     aten_residual: _AtenResidual | None = None
-    if gated_residual == "aten":
+    if gated_residual == "aten" and _triton.has_triton_package():
       from ideogram4.aten_residual import maybe_aten_gated_residual
 
       aten_residual = maybe_aten_gated_residual

@@ -39,11 +39,17 @@ def require_spark_fusions(regions: Set[str], device: torch.device) -> None:
       "Spark FP8 VAE fusion requires Inductor with strict_pointwise or PyTorch 2.12.0+cu130."
     )
   if "residual-aten" in regions:
-    from ideogram4.aten_residual import ATEN_BUILD
+    from ideogram4.aten_residual import (
+      ATEN_BUILD,
+      ATEN_CUDA_VERSION,
+      ATEN_TORCH_VERSION,
+      is_pinned_aten_build,
+    )
 
-    if torch.version.git_version != ATEN_BUILD:
+    if not is_pinned_aten_build():
       raise ValueError(
-        f"Spark FP8 residual-aten requires PyTorch CUDA git revision {ATEN_BUILD}."
+        f"Spark FP8 residual-aten requires PyTorch {ATEN_TORCH_VERSION} "
+        f"(git revision {ATEN_BUILD}, CUDA {ATEN_CUDA_VERSION})."
       )
 
 

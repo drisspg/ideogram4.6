@@ -8,7 +8,9 @@ import torch
 import triton
 import triton.language as tl
 
+ATEN_TORCH_VERSION = "2.12.0+cu130"
 ATEN_BUILD = "7661cd9c6b841b62b7f411aa52ec51f05457263b"
+ATEN_CUDA_VERSION = "13.0"
 _WIDTH = 4608
 _EPS = 1e-5
 
@@ -67,6 +69,14 @@ def _aten_gated_residual(
   tl.store(OUT + row_offset + col, residual + gated, mask)
 
 
+def is_pinned_aten_build() -> bool:
+  return (
+    str(torch.__version__) == ATEN_TORCH_VERSION
+    and torch.version.git_version == ATEN_BUILD
+    and torch.version.cuda == ATEN_CUDA_VERSION
+  )
+
+
 def maybe_aten_gated_residual(
   residual: torch.Tensor,
   gate: torch.Tensor,
@@ -77,7 +87,7 @@ def maybe_aten_gated_residual(
   """Return None outside the validated CUDA BF16 inference contract, without copies."""
   if (
     not branch.is_cuda
-    or torch.version.git_version != ATEN_BUILD
+    or not is_pinned_aten_build()
     or not torch.is_inference_mode_enabled()
     or torch.is_autocast_enabled("cuda")
     or torch.compiler.is_compiling()
@@ -91,6 +101,7 @@ def maybe_aten_gated_residual(
     or t.layout != torch.strided
     or t.is_nested
     or t.is_neg()
+    or t.has_names()
     for t in (residual, gate, branch, weight)
   ):
     return None
