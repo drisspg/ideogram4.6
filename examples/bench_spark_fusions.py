@@ -25,41 +25,8 @@ from PIL import Image, ImageOps
 
 from ideogram4 import pipeline_ideogram4_6 as pipeline
 from ideogram4.editor import EditorModels, image_url
+from ideogram4.spark_fusions import REGIONS, activate_spark_fusions
 from profile_spark_edit import PROMPT, ROOT, SEED
-
-REGIONS = ("residual", "qk", "text", "vae", "swiglu-pack", "norm-pack")
-
-
-def activate(pipe, regions: set[str]) -> dict[str, int]:
-  from ideogram4.autoencoder import enable_compiled_vae_swish
-  from ideogram4.checkpoint_fp8 import _CheckpointFP8Linear
-  from ideogram4.quantized_loading import enable_compiled_fp8_dequant
-
-  model = pipe.conditional_transformer
-  counts = {}
-  if regions & {"residual", "qk"}:
-    model.enable_denoiser_fusion(
-      gated_residual="residual" in regions, qk_rotary="qk" in regions
-    )
-    counts.update({r: len(model.layers) for r in regions & {"residual", "qk"}})
-  if "text" in regions:
-    counts["text"] = enable_compiled_fp8_dequant(pipe.text_encoder.language_model)
-  if "vae" in regions:
-    counts["vae"] = enable_compiled_vae_swish(pipe.autoencoder)
-  if "swiglu-pack" in regions:
-    for block in model.layers:
-      mlp = block.feed_forward
-      if not isinstance(mlp.w2, _CheckpointFP8Linear):
-        raise RuntimeError("SwiGLU packing requires an FP8 checkpoint down projection")
-      mlp.project_swiglu = mlp.w2.forward_swiglu
-    counts["swiglu-pack"] = len(model.layers)
-  if "norm-pack" in regions:
-    from ideogram4.checkpoint_fp8 import enable_norm_pack
-
-    counts["norm-pack"] = enable_norm_pack(model)
-  if not all(counts.values()) or counts.keys() != regions:
-    raise RuntimeError(f"Fusion did not activate for requested regions: {counts}")
-  return counts
 
 
 @contextmanager
@@ -278,7 +245,7 @@ def run(args):
       gc.collect()
       torch.cuda.empty_cache()
       pipe = EditorModels(config=config).select("fp8")
-      counts = activate(pipe, set(args.fusion) if v == "B" else set())
+      counts = activate_spark_fusions(pipe, set(args.fusion) if v == "B" else set())
       log(kind="configured", variant=v, modules=counts)
       sample(v, 1, "short_warm")
       if args.trace and v not in traced:

@@ -20,7 +20,7 @@ pytest.importorskip("python_multipart")
 from huggingface_hub import hf_hub_download
 from starlette.testclient import TestClient
 
-from ideogram4 import editor, low_precision
+from ideogram4 import autoencoder, editor, low_precision, quantized_loading
 
 
 @pytest.fixture
@@ -86,19 +86,24 @@ def service(cache, monkeypatch):
   monkeypatch.setattr(torch.version, "cuda", "synthetic")
   monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
   monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device=None: (12, 1))
+  monkeypatch.setattr(torch.utils._triton, "has_triton_package", lambda: True)
   live = weakref.WeakSet()
-  loaded, rendered = [], []
+  loaded, rendered, rendered_fusions = [], [], []
   loading, resume = threading.Event(), threading.Event()
   resume.set()
 
   class Pipeline:
     def __init__(self, config, kind):
       self.config = config
-      self.conditional_transformer = SimpleNamespace(compute="native")
+      self.conditional_transformer = SimpleNamespace(compute="native", fusions=set())
+      self.text_encoder = SimpleNamespace(language_model=self.conditional_transformer)
+      self.autoencoder = self.conditional_transformer
+      self.device = torch.device("cuda")
       self.kind = kind
 
     def __call__(self, prompt, *, reference_images, **kwargs):
       rendered.append((self.kind, self.conditional_transformer.compute))
+      rendered_fusions.append(frozenset(self.conditional_transformer.fusions))
       return [reference_images[0][0]]
 
   def load(*, config, device, dtype):
@@ -125,6 +130,23 @@ def service(cache, monkeypatch):
   monkeypatch.setattr(editor.Ideogram4_6Pipeline, "from_pretrained", load)
   monkeypatch.setattr(editor, "enable_checkpoint_fp8_compute", fp8)
 
+  def configure_region(model, name):
+    assert model.compute == "w8a8"
+    assert name not in model.fusions
+    model.fusions.add(name)
+    return 1
+
+  monkeypatch.setattr(
+    quantized_loading,
+    "enable_compiled_fp8_dequant",
+    lambda model: configure_region(model, "text"),
+  )
+  monkeypatch.setattr(
+    autoencoder,
+    "enable_compiled_vae_swish",
+    lambda model: configure_region(model, "vae"),
+  )
+
   def start(*args):
     apps = []
     monkeypatch.setattr(sys, "argv", ["editor", *map(str, args)])
@@ -135,7 +157,12 @@ def service(cache, monkeypatch):
     )
 
   return SimpleNamespace(
-    start=start, loaded=loaded, rendered=rendered, loading=loading, resume=resume
+    start=start,
+    loaded=loaded,
+    rendered=rendered,
+    rendered_fusions=rendered_fusions,
+    loading=loading,
+    resume=resume,
   )
 
 
@@ -179,6 +206,58 @@ def test_switch_official_weights_and_denoiser_compute(service, cache):
       ("bf16", "mxfp8"),
       ("fp8", "w8a8"),
     ]
+    assert not any(service.rendered_fusions)
+
+
+def test_fp8_fusion_flags_only_activate_requested_regions_on_fp8_loads(service):
+  with service.start(
+    "--precision", "bf16", "--fp8-fusion", "vae", "--fp8-fusion", "text"
+  ) as client:
+    for mode in ("fp8", "fp8", "mxfp8", "bf16", "fp8"):
+      result = last_event(edit(client, mode))
+      assert result["type"] == "result" and result["precision"] == mode
+    assert service.loaded == ["bf16", "fp8", "bf16", "bf16", "fp8"]
+    both = {"vae", "text"}
+    assert service.rendered_fusions == [both, both, set(), set(), both]
+
+
+def test_unknown_fp8_fusion_rejected_before_loading(service, capsys):
+  with pytest.raises(SystemExit) as failure:
+    service.start("--fp8-fusion", "unknown-region")
+  assert failure.value.code == 2
+  assert "invalid choice: 'unknown-region'" in capsys.readouterr().err
+  assert not service.loaded
+
+
+@pytest.mark.parametrize("missing", ["SM121", "Triton"])
+def test_fp8_fusion_rejects_unsupported_runtime_before_evicting(
+  service, monkeypatch, missing
+):
+  if missing == "SM121":
+    monkeypatch.setattr(
+      torch.cuda, "get_device_capability", lambda device=None: (12, 0)
+    )
+  else:
+    monkeypatch.setattr(torch.utils._triton, "has_triton_package", lambda: False)
+  with service.start("--precision", "bf16", "--fp8-fusion", "text") as client:
+    assert not client.get("/api/health").json()["precisions"]["fp8"]["available"]
+    failure = last_event(edit(client, "fp8"))
+    assert failure["type"] == "error" and missing in failure["message"]
+    assert last_event(edit(client))["type"] == "result"
+    assert service.loaded == ["bf16"]
+
+
+def test_fp8_fusion_without_eligible_sites_does_not_serve_plain_fp8(
+  service, monkeypatch
+):
+  monkeypatch.setattr(autoencoder, "enable_compiled_vae_swish", lambda model: 0)
+  with service.start("--fp8-fusion", "text", "--fp8-fusion", "vae") as client:
+    failure = last_event(edit(client, "fp8"))
+    assert failure["type"] == "error" and "vae" in failure["message"]
+    assert client.get("/api/health").json()["precision"] is None
+    assert not service.rendered
+    assert last_event(edit(client, "bf16"))["type"] == "result"
+    assert service.rendered_fusions == [set()]
 
 
 def test_native_default_uses_official_bf16_override(service, cache, tmp_path):

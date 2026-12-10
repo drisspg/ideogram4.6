@@ -43,6 +43,11 @@ from ideogram4.pipeline_ideogram4_6 import (
   Ideogram4_6PipelineConfig,
   check_sizes,
 )
+from ideogram4.spark_fusions import (
+  REGIONS,
+  activate_spark_fusions,
+  require_spark_fusions,
+)
 
 MAX_UPLOAD = 24 * 1024 * 1024
 MAX_REQUEST = 2 * MAX_UPLOAD + 64 * 1024  # Allow multipart headers and fields.
@@ -220,6 +225,7 @@ class EditorModels:
   default: str = "fp8"
   weights: str | None = None
   config: Ideogram4_6PipelineConfig = field(default_factory=Ideogram4_6PipelineConfig)
+  fp8_fusions: frozenset[str] = frozenset()
   resident: Ideogram4_6Pipeline | None = field(default=None, init=False)
   precision: str | None = field(default=None, init=False)
 
@@ -234,8 +240,10 @@ class EditorModels:
         "9.0 or newer. Choose another precision."
       )
     if kind == "fp8":
+      device = torch.device("cuda")
+      require_spark_fusions(self.fp8_fusions, device)
       try:
-        resolve_fp8_backend(torch.device("cuda"))
+        resolve_fp8_backend(device)
       except RuntimeError as exc:
         raise ValueError(str(exc)) from exc
     override = self.weights if kind == self.default else None
@@ -275,6 +283,8 @@ class EditorModels:
         raise ValueError(
           "No eligible checkpoint FP8 denoiser weights found for W8A8 compute."
         )
+      if self.fp8_fusions:
+        activate_spark_fusions(pipe, self.fp8_fusions)
     elif precision in NATIVE_PROFILES:
       enable_native_blocks(pipe.conditional_transformer, precision)
     self.resident = pipe
@@ -541,6 +551,12 @@ def main() -> None:
     action="store_true",
     help="Reuse conditioning across steps and compile the BF16 rotary and MLP pointwise operations.",
   )
+  parser.add_argument(
+    "--fp8-fusion",
+    choices=REGIONS,
+    action="append",
+    help="Enable a Spark fusion region for FP8 edits only. Repeat to enable multiple regions (default: none).",
+  )
   args = parser.parse_args()
   try:
     address = resolve_bind_address(args.host)
@@ -549,6 +565,7 @@ def main() -> None:
   models = EditorModels(
     default=args.precision,
     weights=args.weights,
+    fp8_fusions=frozenset(args.fp8_fusion or ()),
     config=Ideogram4_6PipelineConfig(
       unmasked_single_sample=args.unmasked_single_sample,
       optimize_denoiser=args.optimize_denoiser,
@@ -557,7 +574,7 @@ def main() -> None:
   try:
     models.select(models.default)
   except (ValueError, torch.OutOfMemoryError) as exc:
-    logging.warning("Default precision unavailable: %s", exc)
+    logging.warning("Default precision unavailable: %s", str(exc))
   uvicorn.run(
     create_app(models, args.host),
     host=address,
