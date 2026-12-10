@@ -22,7 +22,7 @@ import torch
 import uvicorn
 from huggingface_hub import hf_hub_download
 from huggingface_hub.errors import LocalEntryNotFoundError
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps
 from starlette.applications import Starlette
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
@@ -466,6 +466,11 @@ def create_app(
           publish(
             "result",
             image=image_url(result, "PNG"),
+            unchanged=(
+              result.size == images[0].size
+              and ImageChops.difference(result.convert("RGB"), images[0]).getbbox()
+              is None
+            ),
             width=result.width,
             height=result.height,
             seed=seed,

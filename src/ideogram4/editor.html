@@ -411,7 +411,7 @@ $('controls').onsubmit = async e => {
       if (typeof event.image !== 'string' || !event.image.startsWith(prefix)) throw Error('Invalid image in editor response.');
       if (final) {
         await saveResult(event, prefix, req.signal);
-        if (active === req) message('Your full-size PNG is ready.');
+        if (active === req) message(event.unchanged ? 'No pixels changed from Image 1. Try describing the object and its new appearance, or use a different seed.' : 'Your full-size PNG is ready.');
         return;
       }
       showImage('output', event.image);

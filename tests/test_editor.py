@@ -91,6 +91,7 @@ def test_two_images_are_ordered_and_primary_controls_output():
     assert response.status_code == 200
     result = json.loads(response.text.splitlines()[-1])
     assert result["type"] == "result"
+    assert result["unchanged"] is True
     assert (result["width"], result["height"]) == (513, 321)
 
   config = TwoImageModel.config
@@ -207,6 +208,7 @@ def test_local_editor_stream():
     assert png.format == "PNG" and png.size == (513, 321)
     assert (final["width"], final["height"], final["seed"]) == (*png.size, 42)
     assert png.getpixel((0, 0)) == (0, 0, 255)
+    assert final["unchanged"] is False
 
 
 @pytest.mark.parametrize("fmt", ["PNG", "JPEG", "WEBP", "APNG"])
