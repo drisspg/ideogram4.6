@@ -153,18 +153,20 @@ def check_kernel_trace(path, counts):
       raise ValueError(
         f"{region}: expected {expected} GPU kernel(s), recorded {[k['name'] for k in actual]}"
       )
+    # A launch count alone also accepts an unfused pack or an unrelated copy.
+    required_pack = {"swiglu-pack": "_pack_rows", "norm-pack": "_pack_modulated_rows"}
+    if region in required_pack and not any(
+      required_pack[region] == k["name"] for k in actual
+    ):
+      raise ValueError(f"{region}: missing {required_pack[region]} kernel")
     observed[region] += 1
     names[region].update(k["name"] for k in actual)
   if observed.keys() != counts.keys():
     raise ValueError(f"Missing fusion scopes: {observed} vs {counts}")
   for name, n in counts.items():
-    # A preview and final decode may revisit VAE sites. For other regions the
-    # production model executes an exact number of sites per denoiser call.
-    if (
-      observed[name] < n
-      if name == "vae"
-      else observed[name] != n * (2 if name == "residual" else 1)
-    ):
+    # Both frozen one-step fixtures encode once and decode a preview and final.
+    expected_calls = 79 if name == "vae" else n * (2 if name == "residual" else 1)
+    if observed[name] != expected_calls:
       raise ValueError(
         f"Wrong invocation count for {name}: {observed[name]} for {n} sites"
       )
