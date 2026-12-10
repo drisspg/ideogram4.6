@@ -77,6 +77,12 @@ continues to select standalone QuACK unless the new setting is present.
 
 The released NF4 checkpoint uses a lookup table, not NVIDIA FP4. It is not an editor mode. NVFP4 here is a local conversion of the official BF16 denoiser, not a published NVIDIA-format checkpoint. Both block formats use a Triton packer that writes quantized values and hardware-layout scales together, followed by a PyTorch native block-scaled matrix multiply.
 
+On the pinned nightly, set `IDEOGRAM_NVFP4_BACKEND=flex` before loading NVFP4 to
+opt in to a fused output-scale operation. It keeps native packing and rounding;
+only the eight measured projection shapes are eligible (1,302 or 6,425 rows).
+All others use native matmul and rescale. The default is `torch`. See the
+[whole-edit measurements and trace](benchmarks/spark-nightly-roofline.md).
+
 Text encoding, attention softmax, normalization, VAE, and sampling are not
 uniformly low precision. To see how the precision choice affects an edit, keep
 the source image, prompt, and seed fixed. For

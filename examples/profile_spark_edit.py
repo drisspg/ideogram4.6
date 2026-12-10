@@ -89,7 +89,6 @@ def install_markers(pipe):
 
 
 def run(args):
-  from ideogram4 import pipeline_ideogram4_6 as pipeline
   from ideogram4 import modeling_ideogram4_6 as model_module
 
   ref_path = ROOT / "assets/demo/balcony_puzzle_4x5.webp"

@@ -6,6 +6,7 @@ an additional dense copy of the entire transformer on the device.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from typing import NamedTuple
 
@@ -303,10 +304,27 @@ def _require_native_device(mode: str, device: torch.device) -> None:
     raise ValueError(f"{mode} requires CUDA 12.8 or newer for block-scaled GEMM")
 
 
+def _optional_nvfp4_gemm(mode: str, device: torch.device):
+  if mode != "nvfp4":
+    return None
+  backend = os.environ.get("IDEOGRAM_NVFP4_BACKEND", "torch")
+  if backend == "torch":
+    return None
+  if backend != "flex":
+    raise ValueError("IDEOGRAM_NVFP4_BACKEND must be torch or flex")
+  from ideogram4.nvfp4_flex import nvfp4_flex_backend
+
+  gemm = nvfp4_flex_backend(device)
+  if gemm is None:
+    raise ValueError("NVFP4 FlexGEMM requires the verified Spark nightly on SM121")
+  return gemm
+
+
 def require_native_support(mode: str) -> None:
   """Check native block support on the current CUDA device without running a kernel."""
   _require_native_device(mode, torch.device("cuda"))
   _native_packer(mode)
+  _optional_nvfp4_gemm(mode, torch.device("cuda"))
 
 
 class _NativeBlockLinear(nn.Module):
@@ -314,11 +332,12 @@ class _NativeBlockLinear(nn.Module):
   block_scales: torch.Tensor
   tensor_scale: torch.Tensor | None
 
-  def __init__(self, layer: nn.Linear, pack: _NativePack) -> None:
+  def __init__(self, layer: nn.Linear, pack: _NativePack, *, flex_gemm=None) -> None:
     super().__init__()
     self.in_features = layer.in_features
     self.out_features = layer.out_features
     self._pack = pack
+    self._flex_gemm = flex_gemm
     qdata, block_scales, tensor_scale = pack(layer.weight)
     self.register_buffer("qdata", qdata)
     self.register_buffer("block_scales", block_scales)
@@ -348,6 +367,19 @@ class _NativeBlockLinear(nn.Module):
     if activation.packed is None:
       return activation.source.new_empty(output_shape)
     qdata, block_scales, tensor_scale = activation.packed
+    if self._flex_gemm is not None:
+      from ideogram4.nvfp4_flex import supports_nvfp4_flex_shape
+
+      if supports_nvfp4_flex_shape(qdata.shape[0], self.in_features, self.out_features):
+        assert tensor_scale is not None and self.tensor_scale is not None
+        return self._flex_gemm(
+          qdata,
+          self.qdata.t(),
+          block_scales,
+          self.block_scales,
+          tensor_scale,
+          self.tensor_scale,
+        ).reshape(output_shape)
     # Typed packed operands and swizzled scales select block-scaled GEMM directly;
     # torchao's tensor subclasses also have emulated/weight-only dispatch paths.
     result = torch._scaled_mm(
@@ -390,15 +422,19 @@ def enable_native_blocks(model: Ideogram4_6Transformer, mode: str) -> None:
         f"{name}: native block GEMM requires K % 32 == 0 and N % 16 == 0"
       )
     devices.add(layer.weight.device)
+  backends = {}
   for device in devices:
     _require_native_device(mode, device)
+    backends[device] = _optional_nvfp4_gemm(mode, device)
   pack = _native_packer(mode)
   # Preflight all sources but retain only their paths. Each replacement releases
   # its dense weight before the next projection is packed.
   for name in names:
     layer = model.get_submodule(name)
     assert isinstance(layer, nn.Linear)
-    model.set_submodule(name, _NativeBlockLinear(layer, pack))
+    model.set_submodule(
+      name, _NativeBlockLinear(layer, pack, flex_gemm=backends[layer.weight.device])
+    )
   for block in model.layers:
     assert isinstance(block, Ideogram4_6TransformerBlock)
     mlp = block.feed_forward
