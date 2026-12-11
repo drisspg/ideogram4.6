@@ -529,6 +529,22 @@ def create_app(
   )
 
 
+DEFAULT_FP8_FUSIONS = frozenset(
+  {"residual-aten", "qk", "text", "vae", "swiglu-pack", "norm-pack"}
+)
+
+
+def default_fp8_fusions() -> frozenset[str]:
+  if torch.cuda.is_available():
+    try:
+      require_spark_fusions(DEFAULT_FP8_FUSIONS, torch.device("cuda"))
+    except ValueError as exc:
+      logging.info("Using plain FP8: %s", exc)
+    else:
+      return DEFAULT_FP8_FUSIONS
+  return frozenset()
+
+
 def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--host", default="127.0.0.1")
@@ -545,19 +561,29 @@ def main() -> None:
   )
   parser.add_argument(
     "--unmasked-single-sample",
-    action="store_true",
-    help="Use unmasked SDPA for the editor's single unpadded sequence.",
+    action=argparse.BooleanOptionalAction,
+    default=True,
+    help="Use unmasked SDPA for a single unpadded edit (default: on).",
   )
   parser.add_argument(
     "--optimize-denoiser",
-    action="store_true",
-    help="Reuse conditioning across steps and compile the BF16 rotary and MLP pointwise operations.",
+    action=argparse.BooleanOptionalAction,
+    default=True,
+    help="Reuse conditioning and compile denoiser pointwise operations (default: on).",
   )
-  parser.add_argument(
+  fusions = parser.add_mutually_exclusive_group()
+  fusions.add_argument(
     "--fp8-fusion",
     choices=REGIONS,
     action="append",
-    help="Enable a Spark fusion region for FP8 edits only. Repeat to enable multiple regions (default: none).",
+    help="Replace the automatic Spark preset. Repeat to select multiple regions for FP8 edits.",
+  )
+  fusions.add_argument(
+    "--no-fp8-fusion",
+    dest="fp8_fusion",
+    action="store_const",
+    const=(),
+    help="Disable all Spark FP8 fusions.",
   )
   args = parser.parse_args()
   try:
@@ -567,7 +593,9 @@ def main() -> None:
   models = EditorModels(
     default=args.precision,
     weights=args.weights,
-    fp8_fusions=frozenset(args.fp8_fusion or ()),
+    fp8_fusions=(
+      default_fp8_fusions() if args.fp8_fusion is None else frozenset(args.fp8_fusion)
+    ),
     config=Ideogram4_6PipelineConfig(
       unmasked_single_sample=args.unmasked_single_sample,
       optimize_denoiser=args.optimize_denoiser,

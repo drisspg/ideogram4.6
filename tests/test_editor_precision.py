@@ -230,6 +230,40 @@ def test_fp8_fusion_flags_only_activate_requested_regions_on_fp8_loads(
     assert service.rendered_fusions == [both, both, set(), set(), both]
 
 
+@pytest.mark.parametrize("opt_out", [False, True])
+def test_editor_defaults_and_opt_out_on_supported_spark(service, monkeypatch, opt_out):
+  monkeypatch.setattr("ideogram4.aten_residual.is_pinned_aten_build", lambda: True)
+  configs = []
+
+  def record_config(cls, *, config, **kwargs):
+    configs.append(config)
+    return load(config=config, **kwargs)
+
+  load = editor.Ideogram4_6Pipeline.from_pretrained
+  monkeypatch.setattr(
+    editor.Ideogram4_6Pipeline, "from_pretrained", classmethod(record_config)
+  )
+  monkeypatch.setattr(
+    editor,
+    "activate_spark_fusions",
+    lambda pipe, regions: pipe.conditional_transformer.fusions.update(regions),
+  )
+  flags = (
+    ("--no-fp8-fusion", "--no-unmasked-single-sample", "--no-optimize-denoiser")
+    if opt_out
+    else ()
+  )
+  with service.start(*flags) as client:
+    assert last_event(edit(client))["precision"] == "fp8"
+  assert configs[0].unmasked_single_sample == (not opt_out)
+  assert configs[0].optimize_denoiser == (not opt_out)
+  assert service.rendered_fusions == [
+    set()
+    if opt_out
+    else {"residual-aten", "qk", "text", "vae", "swiglu-pack", "norm-pack"}
+  ]
+
+
 def test_unknown_fp8_fusion_rejected_before_loading(service, capsys):
   with pytest.raises(SystemExit) as failure:
     service.start("--fp8-fusion", "unknown-region")

@@ -117,7 +117,19 @@ uvx --from huggingface-hub hf download ideogram-ai/Ideogram-4.6-dev-fp8 --revisi
 uv run start_server.py
 ```
 
-Open <http://127.0.0.1:7860> on the Spark. From a laptop, first run `ssh -N -L 7860:127.0.0.1:7860 USER@SPARK`, then open the same URL locally. The editor defaults to FP8; append `--fp8-fusion qk-warpdrive` to opt into [WarpDrive on a supported installation](docs/warpdrive.md#packed-qk-on-spark). See the [Spark guide](docs/spark.md#browser-editor) for other options.
+Open <http://127.0.0.1:7860> on the Spark. From a laptop, first run `ssh -N -L 7860:127.0.0.1:7860 USER@SPARK`, then open the same URL locally.
+
+**No flags needed:** the server starts in FP8 with unmasked single-image attention and denoiser optimization enabled. On a compatible stable Spark build it also enables the FP8 fusion preset. Compilation can make the first edit slower; unmasked attention can change pixels slightly compared with the explicit mask.
+
+| To change… | Pass at startup |
+| --- | --- |
+| Precision | `--precision bf16`, `--precision nvfp4` or `--precision mxfp8` instead of FP8. All three need the cached BF16 checkpoint. |
+| Checkpoint | `--weights /path/to/checkpoint` for the startup precision. |
+| Listen address | `--host` and `--port` (default: `127.0.0.1:7860`). Keep loopback unless you trust everyone on the network. |
+| Attention or denoiser | `--no-unmasked-single-sample` restores the explicit mask; `--no-optimize-denoiser` turns off conditioning reuse and the denoiser compile option. |
+| FP8 fusions | Automatic preset: `residual-aten`, `qk`, `text`, `vae`, `swiglu-pack`, `norm-pack`. Use `--no-fp8-fusion` for none, or repeat `--fp8-fusion REGION` to **replace** the preset. [WarpDrive Q/K](docs/warpdrive.md#packed-qk-on-spark) is opt-in. |
+
+For example, `uv run start_server.py --precision mxfp8` starts in MXFP8. Hardware support does not guarantee lower latency: in the [four-edit Spark comparison](docs/benchmarks/spark-quantization.md#same-input-runtime-by-editor-profile-before-the-kernel-changes), MXFP8 was slower than FP8 on all four edits but slightly closer to BF16 on average. See the [Spark guide](docs/spark.md#browser-editor) for profile details.
 
 ### Install
 

@@ -40,13 +40,7 @@ pixels and an aspect ratio up to 6:1. The model also checks its 32-pixel edit gr
 Prompts and images stay on the Spark. Unlike the CLI's hosted options, this
 private editor does not use an external prompt enhancer or Hive screening.
 
-Add `--unmasked-single-sample`
-to avoid constructing an all-true attention mask for a single edit. On GB10
-this allows PyTorch to select flash attention. It can change pixel values
-slightly; omit it when comparing to the explicit-mask reference.
-Add **`--optimize-denoiser`** to reuse text and reference projections
-across steps and fuse the BF16 rotary and SwiGLU pointwise operations with
-ordinary PyTorch. The first request can pay a compilation cost.
+The editor uses unmasked attention by default for its single unpadded edit. On GB10 this allows PyTorch to select flash attention. Use `--no-unmasked-single-sample` when comparing to the explicit-mask reference; pixel values can differ. The editor also reuses conditioning and compiles BF16 denoiser pointwise operations by default. The first request can pay a compilation cost. Use `--no-optimize-denoiser` to disable this option and `--no-fp8-fusion` to disable the separate Spark FP8 preset.
 
 ### Choosing precision
 
