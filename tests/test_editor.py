@@ -204,6 +204,14 @@ def test_combined_reference_token_limit_is_checked_before_render():
     assert client.get("/api/health").json()["ready"]
 
 
+def test_editor_serves_tab_icon():
+  with TestClient(create_app(EditModel()), base_url="http://localhost") as client:
+    response = client.get("/favicon.ico")
+    assert response.status_code == 200
+    with Image.open(io.BytesIO(response.content)) as icon:
+      assert icon.format == "ICO" and icon.size == (48, 48)
+
+
 def test_local_editor_stream(caplog):
   caplog.set_level("INFO", logger="ideogram4.editor")
   with TestClient(create_app(EditModel()), base_url="http://localhost") as client:

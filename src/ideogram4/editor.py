@@ -362,6 +362,11 @@ def create_app(
   def error(detail: str, code: int) -> JSONResponse:
     return JSONResponse({"detail": detail}, status_code=code, headers=HEADERS)
 
+  async def favicon(request: Request) -> Response:
+    return FileResponse(
+      Path(__file__).with_name("favicon.ico"), media_type="image/x-icon"
+    )
+
   async def index(request: Request) -> Response:
     return FileResponse(
       Path(__file__).with_name("editor.html"),
@@ -611,6 +616,7 @@ def create_app(
     ],
     routes=[
       Route("/", index),
+      Route("/favicon.ico", favicon),
       Route("/api/health", health),
       Route("/api/edit", edit, methods=["POST"]),
       Route("/api/convert-heif", edit, methods=["POST"]),
