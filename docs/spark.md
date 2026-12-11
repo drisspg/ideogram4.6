@@ -75,8 +75,9 @@ The released NF4 checkpoint uses a lookup table, not NVIDIA FP4. It is not an ed
 
 On the pinned nightly, set `IDEOGRAM_NVFP4_BACKEND=flex` before loading NVFP4 to
 opt in to a fused output-scale operation. It keeps native packing and rounding;
-only the eight measured projection shapes are eligible (1,302 or 6,425 rows).
-All others use native matmul and rescale. The default is `torch`. See the
+the four supported projection widths now accept variable row counts of two or more.
+Zero or one row and other projection widths stay on the native route. Existing GPU
+measurements cover 1,302 and 6,425 rows, not all eligible lengths. The default is `torch`. See the
 [whole-edit measurements and trace](benchmarks/spark-nightly-roofline.md).
 
 Text encoding, attention softmax, normalization, VAE, and sampling are not

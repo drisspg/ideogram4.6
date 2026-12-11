@@ -16,9 +16,8 @@ NVFP4FlexGemm = Callable[
 
 
 def supports_nvfp4_flex_shape(rows: int, k: int, n: int) -> bool:
-  # The 512² and 1024×1280 edit gates covered these eight static signatures.
-  # Other shapes use native GEMM rather than exhausting Dynamo's recompile limit.
-  return rows in (1302, 6425) and (k, n) in {
+  # Dynamo specializes zero and one even when the row dimension is dynamic.
+  return rows > 1 and (k, n) in {
     (4608, 4608),
     (4608, 12288),
     (4608, 13824),
@@ -85,4 +84,19 @@ def nvfp4_flex_backend(device: torch.device) -> NVFP4FlexGemm | None:
       kernel_options={"backend": "QUACK", "fast_math": False},
     )
 
-  return torch.compile(scaled, fullgraph=True, dynamic=False)
+  compiled = torch.compile(scaled, fullgraph=True, dynamic=False)
+
+  def project(
+    a: torch.Tensor,
+    b: torch.Tensor,
+    block_a: torch.Tensor,
+    block_b: torch.Tensor,
+    global_a: torch.Tensor,
+    global_b: torch.Tensor,
+  ) -> torch.Tensor:
+    # Only M and its swizzled scale extent vary; K and N stay specialized.
+    torch._dynamo.mark_dynamic(a, 0)
+    torch._dynamo.mark_dynamic(block_a, 0)
+    return compiled(a, b, block_a, block_b, global_a, global_b)
+
+  return project
