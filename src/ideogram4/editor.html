@@ -32,16 +32,16 @@ summary { font-size:13px; color:var(--muted); font-weight:650 } details { margin
 <div class="layout">
 <form id="controls" class="panel" autocomplete="off">
 <h2>Edit settings</h2>
-<span id="image1Label" class="field-title">Image 1 · Image to edit</span><input id="file" type="file" accept="image/png,image/jpeg,image/heic,image/heif,.heic,.heif" hidden><button id="pick" class="picker" type="button" aria-labelledby="image1Label pick" aria-describedby="imageHint">＋ Choose or drop an image</button>
+<span id="image1Label" class="field-title">Image 1 · Source</span><input id="file" type="file" accept="image/png,image/jpeg,image/heic,image/heif,.heic,.heif" hidden><button id="pick" class="picker" type="button" aria-labelledby="image1Label pick" aria-describedby="imageHint">＋ Choose or drop an image</button>
 <div class="input-tools" id="primaryTools" hidden><span class="meta" id="baseLabel"></span><button class="button" id="clearSource" type="button">Clear Image 1</button></div>
-<span id="image2Label" class="field-title">Image 2 · Optional reference</span><input id="referenceFile" type="file" accept="image/png,image/jpeg,image/heic,image/heif,.heic,.heif" hidden><button id="pickReference" class="picker" type="button" aria-labelledby="image2Label pickReference" aria-describedby="imageHint referenceHint">＋ Choose or drop a reference</button><p class="hint" id="referenceHint">Image 1 sets the output size. Refer to the inputs as “Image 1” and “Image 2” in your instruction.</p>
+<span id="image2Label" class="field-title">Image 2 · Optional reference</span><input id="referenceFile" type="file" accept="image/png,image/jpeg,image/heic,image/heif,.heic,.heif" hidden><button id="pickReference" class="picker" type="button" aria-labelledby="image2Label pickReference" aria-describedby="imageHint referenceHint">＋ Choose or drop a reference</button><p class="hint" id="referenceHint">Call them “Image 1” and “Image 2” in your prompt.</p>
 <div class="input-tools" id="referenceTools" hidden><img id="referencePreview" alt=""><span class="meta" id="referenceMeta"></span><button class="button" id="clearReference" type="button">Clear Image 2</button></div>
-<p class="hint" id="imageHint">Paste a copied image with ⌘V or Ctrl+V, then choose Image 1 or Image 2. Still PNG, JPEG, or Apple HEIC/HEIF · Apple photos (up to 24 MiB) are converted to PNG on your Spark. Transparent pixels are composited on white.</p>
+<p class="hint" id="imageHint">Paste with ⌘V or Ctrl+V. PNG, JPEG, or HEIC/HEIF (24 MiB max for conversion). Transparency becomes white.</p>
 <label for="resolution">Edit resolution</label><select id="resolution" aria-describedby="resolutionHint">
 <option value="4194304">Maximum · 4.2 MP (default)</option><option value="2000000">Large · 2 MP</option><option value="1000000">Medium · 1 MP</option><option value="500000">Small · 0.5 MP</option>
-</select><p class="hint" id="resolutionHint">Caps the pixels in each image for the next edit. Keeps the aspect ratio and never enlarges an image. Originals and past edits are unchanged.</p>
-<label for="prompt">Edit instruction</label><textarea id="prompt" placeholder="Turn the afternoon light into a warm sunset…" aria-describedby="promptHint" required></textarea><p class="hint" id="promptHint">Up to 4,096 characters.</p>
-<details id="promptGuide"><summary>Prompt guide · how to refer to your images</summary>
+</select><p class="hint" id="resolutionHint">Downsizes without cropping or enlarging. Originals stay unchanged.</p>
+<label for="prompt">What should change?</label><textarea id="prompt" placeholder="Turn the afternoon light into a warm sunset…" aria-describedby="promptHint" required></textarea><p class="hint" id="promptHint">Up to 4,096 characters.</p>
+<details id="promptGuide"><summary>Prompt tips &amp; examples</summary>
 <p><strong>Image 1 is the photo you’re editing.</strong> Image 2 is an optional reference. Name what to take from Image 2, where it belongs in Image 1, and what to leave alone. Use left and right as you see them on screen.</p>
 <p><strong>From <a href="https://github.com/ideogram-oss/ideogram4.6/blob/8d4685de27e2ba222dee8c757842c923f4cbb67d/docs/prompting.md#prompting-with-reference-images" target="_blank" rel="noopener noreferrer">Ideogram’s official prompting guide</a>:</strong></p>
 <ul><li>One image: “make it winter”</li><li>Two images: “put the dog from image 1 on the sofa from image 2”</li></ul>
