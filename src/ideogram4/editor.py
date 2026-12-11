@@ -15,6 +15,7 @@ import threading
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from time import perf_counter
 from typing import Annotated
 
 import anyio
@@ -49,6 +50,8 @@ from ideogram4.spark_fusions import (
   activate_spark_fusions,
   require_spark_fusions,
 )
+
+logger = logging.getLogger("ideogram4.editor")
 
 MAX_UPLOAD = 24 * 1024 * 1024
 MAX_REQUEST = 2 * MAX_UPLOAD + 64 * 1024  # Allow multipart headers and fields.
@@ -270,6 +273,8 @@ class EditorModels:
   def select(self, precision: str) -> Ideogram4_6Pipeline:
     if self.resident is not None and self.precision == precision:
       return self.resident
+    started = perf_counter()
+    logger.info("Loading %s checkpoint…", precision)
     root = self.resolve(precision)
     self.precision = None
     self.resident = None
@@ -292,6 +297,13 @@ class EditorModels:
       enable_native_blocks(pipe.conditional_transformer, precision)
     self.resident = pipe
     self.precision = precision
+    logger.info("Model ready: %s in %.2f s", precision, perf_counter() - started)
+    if precision == "fp8":
+      logger.info(
+        "Backend for eligible FP8 projections: %s; Spark fusions: %s",
+        resolve_fp8_backend(pipe.device),
+        ", ".join(sorted(self.fp8_fusions)) or "none",
+      )
     return pipe
 
 
@@ -458,6 +470,13 @@ def create_app(
 
     def render() -> None:
       model: Ideogram4_6Pipeline | None = None
+      started = perf_counter()
+      logger.info(
+        "Edit started: %dx%d, %d input image(s), precision=%s",
+        *images[0].size,
+        len(images),
+        precision or "resident",
+      )
       try:
         if stopped.is_set():
           return
@@ -489,22 +508,34 @@ def create_app(
             seed=seed,
             precision=precision,
           )
+          logger.info(
+            "Edit completed: %dx%d in %.2f s", *result.size, perf_counter() - started
+          )
       except InterruptedError:
-        pass
+        stopped.set()
       except ValueError as exc:
+        logger.warning(
+          "Edit rejected after %.2f s; details returned to the client",
+          perf_counter() - started,
+        )
         publish("error", message=str(exc))
       except torch.OutOfMemoryError:
+        logger.warning(
+          "Edit ran out of GPU memory after %.2f s", perf_counter() - started
+        )
         publish(
           "error",
           message="The GPU ran out of memory. Choose a lower-memory precision or a smaller image and retry.",
         )
       except Exception:
-        logging.exception("Edit failed")
+        logger.exception("Edit failed after %.2f s", perf_counter() - started)
         publish(
           "error",
           message="The edit failed on the Spark. Try a smaller image or check the service log.",
         )
       finally:
+        if stopped.is_set():
+          logger.info("Edit cancelled after %.2f s", perf_counter() - started)
         # A new worker can evict the model as soon as the slot is released.
         model = None
         busy.release()
@@ -540,7 +571,7 @@ def default_fp8_fusions() -> frozenset[str]:
     try:
       require_spark_fusions(DEFAULT_FP8_FUSIONS, torch.device("cuda"))
     except ValueError as exc:
-      logging.info("Using plain FP8: %s", exc)
+      logger.info("Automatic Spark fusion preset inactive: %s", str(exc))
     else:
       return DEFAULT_FP8_FUSIONS
   return frozenset()
@@ -555,6 +586,7 @@ main = typer.Typer(
 
 @main.command()
 def serve(
+  ctx: typer.Context,
   host: Annotated[
     str, typer.Option(help="Address to listen on.", rich_help_panel="Server")
   ] = "127.0.0.1",
@@ -624,6 +656,15 @@ def serve(
     address = resolve_bind_address(host)
   except ValueError as exc:
     raise typer.BadParameter(str(exc), param_hint="--host") from exc
+  started = ctx.obj if ctx.obj is not None else perf_counter()
+  logging.basicConfig(format="%(levelname)s %(name)s: %(message)s")
+  logging.getLogger("ideogram4").setLevel(logging.INFO)
+  logger.info(
+    "Starting editor: torch %s, CUDA %s, precision=%s",
+    torch.__version__,
+    torch.version.cuda,
+    precision,
+  )
   models = EditorModels(
     default=precision,
     weights=weights,
@@ -638,7 +679,12 @@ def serve(
   try:
     models.select(models.default)
   except (ValueError, torch.OutOfMemoryError) as exc:
-    logging.warning("Default precision unavailable: %s", str(exc))
+    logger.warning("Default precision unavailable: %s", str(exc))
+  logger.info(
+    "Editor initialization: %.2f s before HTTP bind (model %s)",
+    perf_counter() - started,
+    "ready" if models.resident is not None else "unavailable",
+  )
   uvicorn.run(
     create_app(models, host),
     host=address,

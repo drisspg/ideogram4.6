@@ -183,7 +183,8 @@ def test_combined_reference_token_limit_is_checked_before_render():
     assert client.get("/api/health").json()["ready"]
 
 
-def test_local_editor_stream():
+def test_local_editor_stream(caplog):
+  caplog.set_level("INFO", logger="ideogram4.editor")
   with TestClient(create_app(EditModel()), base_url="http://localhost") as client:
     assert client.get("/").status_code == 200
     assert (
@@ -208,6 +209,8 @@ def test_local_editor_stream():
     assert png.format == "PNG" and png.size == (513, 321)
     assert (final["width"], final["height"], final["seed"]) == (*png.size, 42)
     assert png.getpixel((0, 0)) == (0, 0, 255)
+    assert "Edit started" in caplog.text and "Edit completed" in caplog.text
+    assert "513x321" in caplog.text and "make it blue" not in caplog.text
     assert final["unchanged"] is False
 
 

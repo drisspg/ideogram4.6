@@ -184,6 +184,14 @@ def last_event(response):
   return json.loads(response.text.splitlines()[-1])
 
 
+def test_startup_distinguishes_model_ready_from_http_initialization(service, caplog):
+  with service.start() as client:
+    assert client.get("/api/health").json()["ready"]
+  assert "Model ready: fp8 in " in caplog.text
+  assert "Editor initialization:" in caplog.text
+  assert "before HTTP bind (model ready)" in caplog.text
+
+
 def test_switch_official_weights_and_denoiser_compute(service, cache):
   with service.start("--weights", cache["fp8"]) as client:
     health = client.get("/api/health").json()

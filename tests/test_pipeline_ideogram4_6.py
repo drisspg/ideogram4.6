@@ -267,12 +267,12 @@ def test_output_size_defaults_to_the_reference_size(pipe):
   assert default.tobytes() == explicit.tobytes()
 
 
-def test_output_is_resized_to_a_reference_size_off_the_grid(pipe):
+def test_output_is_resized_to_a_reference_size_off_the_grid(pipe, caplog):
   reference = Image.effect_noise((100, 75), 64).convert("RGB")
-  with pytest.warns(UserWarning, match=r"resized to \(96, 64\)"):
+  with caplog.at_level("INFO", logger="ideogram4"):
     default = pipe(_CAPTION, reference_images=[[reference]], num_steps=2, seed=0)[0]
-  with pytest.warns(UserWarning, match=r"resized to \(96, 64\)"):
-    explicit = _generate(pipe, reference_images=[[reference]], height=64, width=96)
+  assert "100x75 → 96x64" in caplog.text
+  explicit = _generate(pipe, reference_images=[[reference]], height=64, width=96)
 
   assert default.size == (100, 75)
   assert explicit.size == (96, 64)

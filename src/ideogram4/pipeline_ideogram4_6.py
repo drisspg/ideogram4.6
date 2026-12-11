@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import warnings
 from dataclasses import dataclass
@@ -594,11 +595,12 @@ class Ideogram4_6Pipeline:
     image = image.convert("RGB")
     target_size = self._snap_reference_size(image.size)
     if target_size != image.size:
-      warnings.warn(
-        f"reference image {image.size} resized to {target_size}: sides must be "
-        f"multiples of {self._reference_pixels_per_side} and cover at most "
-        f"max_reference_pixels={self.config.max_reference_pixels}",
-        stacklevel=3,
+      logging.getLogger(__name__).info(
+        "Resizing reference for encoding: %dx%d → %dx%d (grid %d px; limit %d pixels)",
+        *image.size,
+        *target_size,
+        self._reference_pixels_per_side,
+        self.config.max_reference_pixels,
       )
       image = image.resize(target_size, Image.Resampling.BICUBIC)
 
