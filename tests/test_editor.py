@@ -6,7 +6,7 @@ import threading
 from dataclasses import replace
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageCms
 
 pytest.importorskip("httpx")
 pytest.importorskip("starlette")
@@ -87,6 +87,23 @@ def test_convert_phone_photo_to_editable_png():
     assert response.status_code == 200
     with Image.open(io.BytesIO(response.content)) as image:
       assert image.format == "PNG" and image.getpixel((10, 10))[:3] == (0, 128, 0)
+
+
+def test_photo_conversion_applies_profile_but_removes_private_metadata():
+  # Swap the red and blue primaries in an sRGB matrix profile: source red is sRGB blue.
+  profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+  profile = (
+    profile.replace(b"rXYZ", b"xXYZ")
+    .replace(b"bXYZ", b"rXYZ")
+    .replace(b"xXYZ", b"bXYZ")
+  )
+  source = io.BytesIO()
+  Image.new("RGBA", (256, 256), (255, 0, 0, 127)).save(
+    source, "TIFF", icc_profile=profile, tiffinfo={315: "Private artist"}
+  )
+  with Image.open(io.BytesIO(editor.photo_to_png(source.getvalue()))) as png:
+    assert png.getpixel((0, 0)) == (0, 0, 255, 127)
+    assert not png.getexif() and "icc_profile" not in png.info
 
 
 def test_two_images_are_ordered_and_primary_controls_output():

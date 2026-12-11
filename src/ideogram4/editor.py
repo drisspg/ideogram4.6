@@ -29,7 +29,7 @@ import typer
 import uvicorn
 from huggingface_hub import hf_hub_download
 from huggingface_hub.errors import LocalEntryNotFoundError
-from PIL import Image, ImageChops, ImageOps
+from PIL import Image, ImageChops, ImageCms, ImageOps
 from starlette.applications import Starlette
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
@@ -108,9 +108,20 @@ def photo_to_png(data: bytes) -> bytes:
         raise ValueError(
           "This image is over 100 megapixels. Export a smaller copy first."
         )
-      image = ImageOps.exif_transpose(photo).convert(
-        "RGBA" if "A" in photo.getbands() else "RGB"
-      )
+      image = ImageOps.exif_transpose(photo)
+      mode = "RGBA" if "A" in image.getbands() else "RGB"
+      profile = image.info.get("icc_profile")
+      if profile:
+        try:
+          image = ImageCms.profileToProfile(
+            image, io.BytesIO(profile), ImageCms.createProfile("sRGB"), outputMode=mode
+          )
+        except ImageCms.PyCMSError as exc:
+          raise ValueError(
+            "Could not convert this photo’s color profile to sRGB."
+          ) from exc
+      else:
+        image = image.convert(mode)
     width, height = image.size
     scale = min(1, 4096 / max(width, height), math.sqrt(MAX_PIXELS / (width * height)))
     image.thumbnail(
