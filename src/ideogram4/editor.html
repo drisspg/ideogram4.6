@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
-<title>Image editor · Ideogram 4.6</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>🎨 Ideogram · Image editor</title>
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
 <style>
 :root { color-scheme:light; --ink:#252826; --muted:#616660; --line:#d7d9d1; --paper:#f7f8f3; --accent:#a53c1c; font:15px/1.45 system-ui,sans-serif; color:var(--ink); background:var(--paper) }
 * { box-sizing:border-box } body { margin:0 } [hidden] { display:none!important } button,input,select,textarea { font:inherit } button,a,summary { touch-action:manipulation } button,summary { cursor:pointer } :focus-visible { outline:3px solid #377bc4; outline-offset:3px }
@@ -35,7 +36,10 @@ summary { font-size:13px; color:var(--muted); font-weight:650 } details { margin
 <div class="input-tools" id="primaryTools" hidden><span class="meta" id="baseLabel"></span><button class="button" id="clearSource" type="button">Clear Image 1</button></div>
 <span id="image2Label" class="field-title">Image 2 · Optional reference</span><input id="referenceFile" type="file" accept="image/png,image/jpeg,image/heic,image/heif,.heic,.heif" hidden><button id="pickReference" class="picker" type="button" aria-labelledby="image2Label pickReference" aria-describedby="imageHint referenceHint">＋ Choose or drop a reference</button><p class="hint" id="referenceHint">Image 1 sets the output size. Refer to the inputs as “Image 1” and “Image 2” in your instruction.</p>
 <div class="input-tools" id="referenceTools" hidden><img id="referencePreview" alt=""><span class="meta" id="referenceMeta"></span><button class="button" id="clearReference" type="button">Clear Image 2</button></div>
-<p class="hint" id="imageHint">Paste a copied image with ⌘V or Ctrl+V, then choose Image 1 or Image 2. Still PNG, JPEG, or Apple HEIC/HEIF · Apple photos (up to 24 MiB) are converted to PNG on your Spark. Oversized images are resized for editing. Your original is unchanged. Transparent pixels are composited on white.</p>
+<p class="hint" id="imageHint">Paste a copied image with ⌘V or Ctrl+V, then choose Image 1 or Image 2. Still PNG, JPEG, or Apple HEIC/HEIF · Apple photos (up to 24 MiB) are converted to PNG on your Spark. Transparent pixels are composited on white.</p>
+<label for="resolution">Edit resolution</label><select id="resolution" aria-describedby="resolutionHint">
+<option value="4194304">Maximum · 4.2 MP (default)</option><option value="2000000">Large · 2 MP</option><option value="1000000">Medium · 1 MP</option><option value="500000">Small · 0.5 MP</option>
+</select><p class="hint" id="resolutionHint">Caps the pixels in each image for the next edit. Keeps the aspect ratio and never enlarges an image. Originals and past edits are unchanged.</p>
 <label for="prompt">Edit instruction</label><textarea id="prompt" placeholder="Turn the afternoon light into a warm sunset…" aria-describedby="promptHint" required></textarea><p class="hint" id="promptHint">Up to 4,096 characters.</p>
 <details id="promptGuide"><summary>Prompt guide · how to refer to your images</summary>
 <p><strong>Image 1 is the photo you’re editing.</strong> Image 2 is an optional reference. Name what to take from Image 2, where it belongs in Image 1, and what to leave alone. Use left and right as you see them on screen.</p>
@@ -93,7 +97,7 @@ function sync() {
   const precisionReady = $('precisionSettings').hidden || !!$('precision').value;
   $('precision').disabled = !!active || !precisionReady;
   $('run').disabled = busy || !(ready && precisionReady && base && prompt && $('prompt').validity.valid && $('seed').validity.valid);
-  for (const id of ['file','pick','referenceFile','pickReference','clearSource','clearReference','clearHistory']) $(id).disabled = busy;
+  for (const id of ['file','pick','referenceFile','pickReference','clearSource','clearReference','clearHistory','resolution']) $(id).disabled = busy;
   for (const button of $('versions').querySelectorAll('button')) button.disabled = busy;
   $('prompt').disabled = $('seed').disabled = !!active;
   $('cancel').hidden = !active;
@@ -139,7 +143,7 @@ let zoom = 1, fitting = true, dx = 0, dy = 0, drag = null;
 function renderView() {
   if (!viewer.open) return;
   const {width:w, height:h} = panes[0].getBoundingClientRect();
-  const pair = [viewed.parent, viewed.image];
+  const pair = [viewed.source, viewed.image];
   const iw = Math.max(...pair.map(image => image.width)), ih = Math.max(...pair.map(image => image.height));
   const fit = Math.min(1, w / iw, h / ih);
   zoom = fitting ? fit : Math.max(fit, Math.min(4, zoom));
@@ -162,8 +166,8 @@ $('actual').onclick = () => setZoom(1);
 $('larger').onclick = () => setZoom(Math.min(4, zoom * Math.SQRT2));
 $('smaller').onclick = () => setZoom(zoom / Math.SQRT2);
 $('compare').onclick = () => {
-  $('before').src = viewed.parent.url; $('after').src = viewed.image.url;
-  $('beforeLabel').textContent = viewed.parent.label; $('afterLabel').textContent = viewed.image.label;
+  $('before').src = viewed.source.url; $('after').src = viewed.image.url;
+  $('beforeLabel').textContent = viewed.source.label; $('afterLabel').textContent = viewed.image.label;
   viewer.showModal(); $('fit').click();
 };
 $('dismiss').onclick = () => viewer.close();
@@ -191,24 +195,24 @@ function showImage(id, src) {
   else if (img.getAttribute('src') !== src) img.src = src;
 }
 function renderInputs() {
-  $('baseLabel').textContent = base?.label || '';
+  $('baseLabel').textContent = base ? `${base.label} · ${editDimensions(base)}` : '';
   $('primaryTools').hidden = !base;
   $('pick').textContent = base ? base.file.name + ' · Replace' : '＋ Choose or drop an image';
   showImage('referencePreview', reference?.thumbnail);
   $('referenceTools').hidden = !reference;
-  $('referenceMeta').textContent = reference?.meta || '';
+  $('referenceMeta').textContent = reference ? editDimensions(reference) : '';
   $('pickReference').textContent = reference ? reference.file.name + ' · Replace' : '＋ Choose or drop a reference';
 }
 function renderPreview() {
   if (viewer.open) viewer.close();
-  const image = active ? null : viewed?.image, result = image && viewed.parent;
-  const source = result ? viewed.parent : base;
+  const result = !active && viewed?.source, image = viewed?.image;
+  const submitted = result || active?.source, source = submitted || base;
   showImage('source', source?.url);
   $('sourceVersion').textContent = source ? '· ' + source.label : '';
-  $('sourceMeta').textContent = source?.meta || '';
+  $('sourceMeta').textContent = submitted?.meta || (source ? editDimensions(source) : '');
   showImage('output', result ? image.url : null);
   $('outputLabel').textContent = result ? image.label : 'Output';
-  $('outputMeta').textContent = result ? `${image.meta} · From ${viewed.parent.label}` : '';
+  $('outputMeta').textContent = result ? `${image.meta} · From ${result.label}` : '';
   $('empty').textContent = active ? 'Waiting for first preview' : 'Your edit appears here';
   $('compare').hidden = $('download').hidden = $('outputTiming').hidden = !result;
   $('elapsed').hidden = !active;
@@ -240,29 +244,29 @@ function renderVersions() {
     }
     const selected = version.image === base;
     button.setAttribute('aria-pressed', String(selected));
-    detail.textContent = [version.parent ? 'From ' + version.parent.label : 'Upload', selected && 'Next input'].filter(Boolean).join(' · ');
+    detail.textContent = [version.source ? 'From ' + version.source.label : 'Upload', selected && 'Next input'].filter(Boolean).join(' · ');
     button.onclick = () => {
       base = version.image; viewed = version; renderInputs(); renderVersions(); renderPreview(); sync();
       message('Next edit starts from ' + base.label + '.'); $('prompt').focus();
     };
-    if (version.parent && !selected) {
+    if (version.source && !selected) {
       const remove = document.createElement('button');
       remove.type = 'button'; remove.className = 'remove-version'; remove.disabled = busy;
       remove.textContent = '×'; remove.setAttribute('aria-label', `Remove ${version.image.label} from history`);
       remove.onclick = () => removeVersion(version);
       tile.append(remove);
     }
-    const parentTile = tiles.get(version.parent);
+    const parentTile = tiles.get(version.source?.label);
     if (parentTile) {
       let children = parentTile.querySelector(':scope > ol');
       if (!children) { children = document.createElement('ol'); parentTile.append(children); }
       children.append(tile);
     } else tree.append(tile); // If a parent was pruned, its name remains on the tile.
-    tiles.set(version.image, tile);
+    tiles.set(version.image.label, tile);
   }
 }
 function removeVersion(version) {
-  if (isBusy() || !version.parent) return;
+  if (isBusy() || !version.source) return;
   const index = versions.indexOf(version);
   if (index < 0) return;
   versions.splice(index, 1);
@@ -272,8 +276,8 @@ function removeVersion(version) {
 }
 function releaseUnusedImages() {
   // A retained result keeps its immediate source for Compare, not its ancestry.
-  const retained = new Set([base, reference]);
-  for (const version of versions) { retained.add(version.image); retained.add(version.parent); }
+  const retained = new Set([base, reference, active?.source]);
+  for (const version of versions) { retained.add(version.image); retained.add(version.source); }
   for (const image of images) {
     if (retained.has(image)) continue;
     URL.revokeObjectURL(image.url); images.delete(image);
@@ -296,6 +300,32 @@ async function checkStillPng(file) {
     offset += 12 + chunk.getUint32(0);
   }
 }
+const dimensions = (width, height) => `${width} × ${height} px`;
+const resolutionLimit = () => Number($('resolution').value);
+function editSize({width, height}, maxPixels) {
+  const short = Math.min(width, height), long = Math.max(width, height);
+  const scale = Math.min(1, 4096 / long, Math.sqrt(maxPixels / (width * height)));
+  let fitLong = Math.floor(long * scale), fitShort = Math.floor(short * scale);
+  // Keep the aspect ratio valid after the model rounds both sides down to its 32 px grid.
+  const snap = side => side - side % 32;
+  if (snap(fitLong) > 6 * snap(fitShort)) {
+    fitLong = 6 * snap(fitShort);
+    fitShort = Math.floor(short * fitLong / long);
+  }
+  return width >= height ? [fitLong, fitShort] : [fitShort, fitLong];
+}
+function editDimensions(image) {
+  const [width, height] = editSize(image, resolutionLimit());
+  const size = dimensions(image.width, image.height);
+  return width === image.width && height === image.height ? size : `${size} → ${dimensions(width, height)} for editing`;
+}
+async function prepareInput(image, maxPixels) {
+  const {file, url, label} = image, [width, height] = editSize(image, maxPixels);
+  if (width === image.width && height === image.height && file.size <= maxUploadBytes) return image;
+  const img = new Image(); img.src = url; await img.decode();
+  const upload = await fitImage(file, img, width, height);
+  return {file:upload, label, meta:dimensions(width, height), width, height};
+}
 async function fitImage(file, img, width, height) {
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -307,16 +337,20 @@ async function fitImage(file, img, width, height) {
   if (!blob || blob.type !== file.type || blob.size > maxUploadBytes) throw Error('Could not prepare this image. Try a smaller export.');
   return new File([blob], file.name, {type:blob.type});
 }
-function rememberImage(file, img, label, meta, width, height) {
+function trackImage(image) {
+  image.url = URL.createObjectURL(image.file);
+  images.add(image);
+  return image;
+}
+function rememberImage(file, img, label, meta) {
+  const width = img.naturalWidth, height = img.naturalHeight;
   const canvas = document.createElement('canvas'), fit = Math.min(1, 144 / width, 96 / height);
   canvas.width = Math.max(1, Math.round(width * fit)); canvas.height = Math.max(1, Math.round(height * fit));
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = 'white'; ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
   const thumbnail = canvas.toDataURL('image/jpeg', 0.85);
-  const image = {file, label, meta, width, height, thumbnail, url:URL.createObjectURL(file)};
-  images.add(image);
-  return image;
+  return trackImage({file, label, meta, width, height, thumbnail});
 }
 function checkInputPixels(width, height) {
   if (width * height > 100_000_000) throw Error('This image is over 100 megapixels. Export a smaller copy first.');
@@ -358,24 +392,9 @@ async function prepareImage(file, label) {
     });
     const w = img.naturalWidth, h = img.naturalHeight, short = Math.min(w,h), long = Math.max(w,h);
     checkInputPixels(w, h);
-    const scale = Math.min(1, 4096 / long, Math.sqrt(4194304 / (w*h)));
     if (short < 256 || long > short*6) throw Error('Use an image at least 256 px per side and no wider or taller than 6:1.');
     await img.decode();
-    let fitLong = Math.floor(long * scale), fitShort = Math.floor(short * scale);
-    // Keep the aspect ratio valid after the model rounds both sides down to its 32 px grid.
-    const snap = side => side - side % 32;
-    if (snap(fitLong) > 6 * snap(fitShort)) {
-      fitLong = 6 * snap(fitShort);
-      fitShort = Math.floor(short * fitLong / long);
-    }
-    const [width, height] = w >= h ? [fitLong, fitShort] : [fitShort, fitLong];
-    let meta = `${w} × ${h} px`;
-    if (file.size > maxUploadBytes || width !== w || height !== h) {
-      message('Preparing image for upload…');
-      file = await fitImage(file, img, width, height);
-      meta = width !== w || height !== h ? `${meta} → ${width} × ${height} px for editing` : `${meta} · Re-encoded for upload`;
-    }
-    return rememberImage(file, img, label, meta, width, height);
+    return rememberImage(file, img, label, dimensions(w, h));
   } finally { URL.revokeObjectURL(url); }
 }
 async function selectUpload(file, isReference) {
@@ -434,6 +453,7 @@ $('clearReference').onclick = () => {
 $('clearHistory').onclick = () => {
   resetVersions(versions[0]); message('History cleared. Image 1 is the original upload.'); $('prompt').focus();
 };
+$('resolution').onchange = () => { renderInputs(); renderPreview(); };
 $('prompt').oninput = $('seed').oninput = sync;
 $('retry').onclick = () => health();
 async function* events(body) {
@@ -464,38 +484,45 @@ async function* events(body) {
     }
   } finally { reader.releaseLock(); }
 }
-async function saveResult(event, prefix, signal, startedAt) {
+async function saveResult(event, prefix, request, startedAt) {
   const encoded = event.image.slice(prefix.length);
   if (encoded.length > maxImageBase64Chars) throw Error('The result is too large to keep for another edit.');
   const bytes = atob(encoded), png = new Uint8Array(bytes.length);
   for (let i = 0; i < bytes.length; i++) png[i] = bytes.charCodeAt(i);
   const file = new File([png], `ideogram-edit-${event.seed}.png`, {type:'image/png'});
   const img = new Image(); img.src = event.image; await img.decode();
-  if (signal.aborted) return;
-  const width = img.naturalWidth, height = img.naturalHeight;
-  const image = rememberImage(file, img, `Version ${++versionNumber}`, `${width} × ${height} px · Seed ${event.seed}`, width, height);
-  viewed = {image, parent:base, instruction:$('prompt').value.trim(), duration:elapsedSeconds(startedAt), generatedAt:new Date()}; versions.push(viewed);
+  if (request.controller.signal.aborted) return;
+  const image = rememberImage(file, img, `Version ${++versionNumber}`, `${dimensions(img.naturalWidth, img.naturalHeight)} · Seed ${event.seed}`);
+  viewed = {image, source:request.source, instruction:$('prompt').value.trim(), duration:elapsedSeconds(startedAt), generatedAt:new Date()}; versions.push(viewed);
   if (versions.length > 1 + maxResults) {
-    versions.splice(versions.findIndex(version => version.parent && version.image !== base), 1);
+    versions.splice(versions.findIndex(version => version.source && version.image !== base), 1);
   }
   base = image; renderInputs(); releaseUnusedImages(); renderVersions();
 }
 $('controls').onsubmit = async e => {
   e.preventDefault(); if ($('run').disabled) return;
-  const req = active = new AbortController(); let waiting = false;
+  const controller = new AbortController(), {signal} = controller;
+  const req = active = {controller, source:null}; let waiting = false;
   const startedAt = performance.now();
   const updateElapsed = () => { $('elapsed').textContent = `Elapsed: ${Math.floor(elapsedSeconds(startedAt))} s`; };
   updateElapsed();
   const timer = setInterval(updateElapsed, 1000);
-  req.signal.addEventListener('abort', () => clearInterval(timer), {once:true});
-  ready = false; $('health').className = ''; $('health').textContent = 'Spark processing'; sync(); renderPreview(); message('Sending edit…');
+  signal.addEventListener('abort', () => clearInterval(timer), {once:true});
+  ready = false; $('health').className = ''; $('health').textContent = 'Spark processing'; sync(); renderPreview(); message('Preparing image uploads…');
   try {
-    const form = new FormData(); form.set('image',base.file);
-    if (reference) form.set('reference',reference.file);
+    const maxPixels = resolutionLimit();
+    const primary = await prepareInput(base, maxPixels);
+    if (active !== req) return;
+    req.source = primary === base ? base : trackImage(primary);
+    renderPreview();
+    const form = new FormData(); form.set('image',primary.file);
+    if (reference) form.set('reference',(await prepareInput(reference, maxPixels)).file);
+    if (active !== req) return;
+    message('Sending edit…');
     form.set('prompt',$('prompt').value.trim());
     if (!$('precisionSettings').hidden) form.set('precision',$('precision').value);
     if ($('seed').value) form.set('seed',String($('seed').valueAsNumber));
-    const res = await fetch('/api/edit', {...requestOptions, method:'POST', headers:{'X-Editor-Request':'1'}, body:form, signal:req.signal});
+    const res = await fetch('/api/edit', {...requestOptions, method:'POST', headers:{'X-Editor-Request':'1'}, body:form, signal});
     if (!res.ok) { waiting = res.status === 409; const data = await res.json().catch(() => ({})); throw Error(data.detail || `Request failed (${res.status}).`); }
     for await (const event of events(res.body)) {
       if (active !== req) return;
@@ -506,7 +533,7 @@ $('controls').onsubmit = async e => {
       const prefix = final ? 'data:image/png;base64,' : 'data:image/jpeg;base64,';
       if (typeof event.image !== 'string' || !event.image.startsWith(prefix)) throw Error('Invalid image in editor response.');
       if (final) {
-        await saveResult(event, prefix, req.signal, startedAt);
+        await saveResult(event, prefix, req, startedAt);
         if (active === req) message(event.unchanged ? 'No pixels changed from Image 1. Try describing the object and its new appearance, or use a different seed.' : 'PNG ready. Next edit starts from ' + base.label + '.');
         return;
       }
@@ -518,11 +545,11 @@ $('controls').onsubmit = async e => {
   } catch (err) {
     if (active === req) message(err.message || 'The edit failed. Try again.', true);
   } finally {
-    req.abort(); if (active === req) { active = null; renderPreview(); health(waiting); }
+    controller.abort(); if (active === req) { active = null; renderPreview(); releaseUnusedImages(); health(waiting); }
   }
 };
 $('cancel').onclick = () => {
-  if (!active) return; active.abort(); active = null; renderPreview(); message('Edit cancelled. Your source is unchanged.'); health(true);
+  if (!active) return; active.controller.abort(); active = null; renderPreview(); releaseUnusedImages(); message('Edit cancelled. Your source is unchanged.'); health(true);
 };
 health();
 </script>

@@ -26,19 +26,27 @@ Upload a still PNG, JPEG, HEIC, or HEIF photo as **Image 1**, describe the chang
 Optionally add **Image 2** as a reference and refer to each image by number, e.g.
 “Give the jacket in image 1 the fabric from image 2.” Image 1 determines the output size.
 The output pane shows actual denoising previews every three steps. **Download PNG**
-saves the final image at the source dimensions, not the thumbnail resolution.
+saves the final image at Image 1’s editing dimensions, not the thumbnail resolution.
 Each finished result becomes Image 1 for the next instruction. In the **Edit tree**,
 select any earlier version to branch without overwriting its children. The **Next input**
 label and the generate button name the source for your next edit.
 This history stays in the current tab. Click **Compare** to see a version beside
 the source used for that step. **1:1 pixels** shows native resolution; drag either image to pan
 both together, or press **Fit** to see the whole image again.
-HEIC/HEIF photos up to 24 MiB are converted to an editing-size PNG on your Spark, including in browsers without HEIC support. The original file is unchanged.
-The browser fits oversized still PNGs and JPEGs (up to 100 megapixels) to the upload
-limits before sending them. It shows the editing dimensions under **Source**;
-only the copy is resized, and the output uses that copy's dimensions.
-Uploads must fit within 24 MiB and 4,194,304 pixels, with sides of 256–4096
-pixels and an aspect ratio up to 6:1. The model also checks its 32-pixel edit grid.
+Use **Edit resolution** to cap each input at 4.2 MP (Maximum, the default),
+2 MP (Large), 1 MP (Medium), or 0.5 MP (Small). The dimensions next to each
+loaded image update for the next edit, even if that image is already in the tree.
+The browser resizes only the submitted copies, preserving the aspect ratio without
+upscaling. Choose a higher limit to reuse more of the original image; this cannot
+add detail to a previous edit that was saved at a lower resolution. **Compare**
+continues to show the source copy used for the displayed edit.
+
+HEIC/HEIF photos up to 24 MiB are converted to an editing-size PNG on your Spark,
+including in browsers without HEIC support. The original file is unchanged, and
+the resolution selector uses the converted PNG. The editor accepts still images
+up to 100 megapixels before resizing. Submitted images must fit within 24 MiB and
+4,194,304 pixels, with sides of 256–4096 pixels and an aspect ratio up to 6:1.
+The model also checks its 32-pixel edit grid.
 Prompts and images stay on the Spark. Unlike the CLI's hosted options, this
 private editor does not use an external prompt enhancer or Hive screening.
 
@@ -116,6 +124,14 @@ python examples/bench_editor.py photo.png 'Turn the jacket red' --url http://SPA
 Each JSON line reports seconds from submission to each preview and the final
 PNG, plus its SHA-256 for repeat comparisons. This includes HTTP and image
 encoding but not browser rendering. Pass `--precision nvfp4` or `--precision mxfp8` to measure one of the native block formats on Spark. The first edit after a switch includes loading and packing from BF16; repeat before comparing warm latency.
+
+To test the browser UI without running the editor service or using a GPU:
+
+```bash
+uv pip install --python .venv/bin/python pytest playwright
+.venv/bin/playwright install chromium
+.venv/bin/pytest -q tests/test_editor_browser.py
+```
 
 ## Isolated NF4 projection benchmark
 
