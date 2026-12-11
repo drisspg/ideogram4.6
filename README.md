@@ -102,21 +102,19 @@ less than US$1M in annual revenue. See [License](#license).
 
 ### Run the browser editor on DGX Spark
 
-**One-time setup:** Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git, then accept the [FP8 model license](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-fp8). In a fresh checkout on the Spark, install the editor and download its checkpoint:
+**One-time setup:** Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git, then accept the [FP8 model license](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-fp8). On the Spark, clone the fork and download the checkpoint once:
 
 ```bash
 git clone https://github.com/drisspg/ideogram4.6.git
 cd ideogram4.6
-uv venv --python 3.13
-uv pip install -e '.[editor]' 'torch==2.12.0' 'torchvision==0.27.0' 'transformers==5.10.1' 'bitsandbytes==0.49.2'
-uv run --no-sync hf auth login
-uv run --no-sync hf download ideogram-ai/Ideogram-4.6-dev-fp8 --revision ba43c51b4e8d93cf5f191205be0aa7b4a4dd4e72
+uvx --from huggingface-hub hf auth login
+uvx --from huggingface-hub hf download ideogram-ai/Ideogram-4.6-dev-fp8 --revision ba43c51b4e8d93cf5f191205be0aa7b4a4dd4e72
 ```
 
-**Start the server** from the checkout (no environment activation needed):
+**Start the server** from the checkout. uv installs the editor dependencies on first use and reuses the environment on later runs:
 
 ```bash
-uv run --no-sync -m ideogram4.editor
+uv run start_server.py
 ```
 
 Open <http://127.0.0.1:7860> on the Spark. From a laptop, first run `ssh -N -L 7860:127.0.0.1:7860 USER@SPARK`, then open the same URL locally. The editor defaults to FP8; append `--fp8-fusion qk-warpdrive` to opt into [WarpDrive on a supported installation](docs/warpdrive.md#packed-qk-on-spark). See the [Spark guide](docs/spark.md#browser-editor) for other options.
