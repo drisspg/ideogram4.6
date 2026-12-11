@@ -262,19 +262,28 @@ def test_fp8_fusion_flags_only_activate_requested_regions_on_fp8_loads(
     assert service.rendered_fusions == [both, both, set(), set(), both]
 
 
-@pytest.mark.parametrize("nightly", [False, True], ids=["stable", "nightly"])
+@pytest.mark.parametrize(
+  ("nightly", "warpdrive_available"),
+  [(False, True), (True, True), (True, False)],
+  ids=["stable", "nightly-warpdrive", "nightly-packed-fallback"],
+)
 @pytest.mark.parametrize("opt_out", [False, True])
 def test_editor_defaults_and_opt_out_on_supported_spark(
-  service, monkeypatch, opt_out, nightly
+  service, monkeypatch, opt_out, nightly, warpdrive_available
 ):
   monkeypatch.setattr(
     "ideogram4.aten_residual.is_pinned_aten_build", lambda: not nightly
   )
   if nightly:
+    monkeypatch.setattr(torch, "__version__", "2.17.0.dev20261209+cu132")
     monkeypatch.setattr(
       torch.version, "git_version", "bb6a67499572a6101c53a0e26cb0f0df45793794"
     )
     monkeypatch.setattr(torch.version, "cuda", "13.2")
+  monkeypatch.setattr(
+    "ideogram4.warpdrive_qk._package_problem",
+    lambda: None if warpdrive_available else "missing WarpDrive dependency",
+  )
   configs = []
 
   def record_config(cls, *, config, **kwargs):
@@ -304,7 +313,7 @@ def test_editor_defaults_and_opt_out_on_supported_spark(
     if opt_out
     else {
       "residual" if nightly else "residual-aten",
-      "qk",
+      "qk-warpdrive" if nightly and warpdrive_available else "qk",
       "text",
       "vae",
       "swiglu-pack",

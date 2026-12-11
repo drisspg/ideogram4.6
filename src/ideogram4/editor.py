@@ -579,6 +579,15 @@ def default_fp8_fusions() -> frozenset[str]:
     except ValueError as exc:
       logger.info("Automatic Spark fusion preset inactive: %s", str(exc))
     else:
+      if nightly:
+        from ideogram4.warpdrive_qk import require_warpdrive_qk
+
+        try:
+          require_warpdrive_qk()
+        except ValueError as exc:
+          logger.info("Automatic Spark preset using packed Q/K: %s", str(exc))
+        else:
+          return regions - {"qk"} | {"qk-warpdrive"}
       return regions
   return frozenset()
 

@@ -115,6 +115,7 @@ def spark_on_cpu(monkeypatch, tmp_path):
   real_compile = torch.compile
   monkeypatch.setattr(torch, "compile", lambda **_: lambda fn: Mock(wraps=fn))
   monkeypatch.setattr(policy, "_warmed_devices", set())
+  monkeypatch.setattr(policy, "_nightly_checked", {})
   versions = {
     "attn-gym": "0.0.22.dev16+g12487231b",
     "nvidia-cutlass-dsl": "4.8.1",
@@ -317,6 +318,81 @@ def test_cold_capture_falls_back_but_warm_capture_launches(
   compile_kernel.assert_called_once()
   assert compile_kernel.return_value.call_count == 2
   attention.packed_qk_rotary.assert_called_once()
+
+
+@pytest.fixture
+def flex_nightly_on_cpu(spark_on_cpu, monkeypatch):
+  monkeypatch.setattr(torch, "__version__", "2.17.0.dev20261209+cu132")
+  monkeypatch.setattr(
+    torch.version, "git_version", "bb6a67499572a6101c53a0e26cb0f0df45793794"
+  )
+  monkeypatch.setattr(torch.version, "cuda", "13.2")
+  return spark_on_cpu.compile
+
+
+@pytest.mark.parametrize("result", ["match", "signed-zero", "unavailable"])
+@torch.inference_mode()
+def test_nightly_checks_first_use_and_keeps_decision(
+  flex_nightly_on_cpu, run_attention, result
+):
+  compile_kernel = flex_nightly_on_cpu
+  pipe, attention, cos, sin = cpu_attention()
+  cos.zero_()
+  activate_spark_fusions(pipe, {"qk"})
+  expected = run_attention(attention, cos, sin)
+  activate_spark_fusions(pipe, {"qk-warpdrive"})
+
+  def launch(qkv, w_q, w_k, cos, sin, q, k):
+    q.zero_()
+    k.zero_()
+    if result == "signed-zero":
+      k[0, 0, 0] = -0.0  # Numerically equal, but not bitwise equal.
+
+  if result == "unavailable":
+    compile_kernel.side_effect = ImportError("unavailable WarpDrive compiler")
+  else:
+    compile_kernel.return_value.side_effect = launch
+  for _ in range(2):
+    actual = run_attention(attention, cos, sin)
+    for operand, reference in zip(actual, expected, strict=True):
+      assert torch.equal(operand.view(torch.int16), reference.view(torch.int16))
+  compile_kernel.assert_called_once()
+  assert (
+    compile_kernel.return_value.call_count
+    == {"match": 2, "signed-zero": 1, "unavailable": 0}[result]
+  )
+  assert attention.packed_qk_rotary.call_count == (1 if result == "match" else 2)
+
+
+@torch.inference_mode()
+def test_nightly_checks_new_shape_outside_capture(
+  flex_nightly_on_cpu, run_attention, monkeypatch
+):
+  compile_kernel = flex_nightly_on_cpu
+
+  def launch(qkv, w_q, w_k, cos, sin, q, k):
+    q.fill_(1)
+    k.fill_(1)
+
+  compile_kernel.return_value.side_effect = launch
+  capturing = False
+  monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: capturing)
+  pipe, attention, cos, sin = cpu_attention()
+  activate_spark_fusions(pipe, {"qk-warpdrive"})
+  run_attention(attention, cos, sin)
+  compile_kernel.return_value.assert_called_once()
+
+  pipe, attention, cos, sin = cpu_attention(6432)
+  activate_spark_fusions(pipe, {"qk-warpdrive"})
+  capturing = True
+  run_attention(attention, cos, sin)
+  compile_kernel.return_value.assert_called_once()
+  capturing = False
+  run_attention(attention, cos, sin)
+  capturing = True
+  run_attention(attention, cos, sin)
+  assert compile_kernel.return_value.call_count == 3
+  assert attention.packed_qk_rotary.call_count == 2
 
 
 @torch.inference_mode()

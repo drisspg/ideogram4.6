@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from collections.abc import Callable
+from contextvars import ContextVar
 from functools import cache
 from importlib.metadata import Distribution, PackageNotFoundError, distribution
 from importlib.util import find_spec
 from pathlib import Path
+from threading import Lock
 from types import MethodType
 
 import torch
@@ -16,6 +19,7 @@ from torch import Tensor, nn
 from torch.nn.modules import module as nn_module
 from torch.utils._python_dispatch import is_in_torch_dispatch_mode
 
+from ideogram4.checkpoint_fp8 import FLEX_TORCH_REVISION
 from ideogram4.modeling_ideogram4_6 import (
   _NATIVE_ATTENTION_FORWARD,
   _NATIVE_RMS_NORM_FORWARD,
@@ -25,7 +29,10 @@ from ideogram4.modeling_ideogram4_6 import (
   Ideogram4_6RMSNorm,
 )
 
+logger = logging.getLogger(__name__)
+
 _ATEN = ("2.12.0+cu130", "7661cd9c6b841b62b7f411aa52ec51f05457263b", "13.0")
+_FLEX_NIGHTLY = ("2.17.0.dev20261209+cu132", FLEX_TORCH_REVISION, "13.2")
 _ATTN_GYM_REVISION = "12487231bc227c5c38f2f1faeeeec8541e35bb3f"
 _PACKAGES = (
   ("attn-gym", "0.0.22.dev16+g12487231b"),
@@ -41,6 +48,10 @@ _TOKENS = frozenset({1300, 6432})
 _ALIGNMENT = 8  # one vector of four BF16 values
 _CompiledQK = Callable[[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor], None]
 _warmed_devices: set[torch.device] = set()
+# All other dimensions, dtypes and strides are fixed by the eligibility guards.
+_nightly_checked: dict[tuple[torch.device, int], bool] = {}
+_nightly_check_lock = Lock()
+_checking_packed = ContextVar("checking_packed", default=False)
 
 
 def _import_matches(installed: Distribution, module: str, init: str) -> bool:
@@ -99,17 +110,25 @@ def _package_problem() -> str | None:
   return None
 
 
+def _torch_build() -> tuple[str, str | None, str | None]:
+  return str(torch.__version__), torch.version.git_version, torch.version.cuda
+
+
 def _runtime_problem() -> str | None:
   if sys.platform != "linux":
     return "requires Linux with NVIDIA CUDA SM121"
-  torch_version, commit, cuda = _ATEN
-  if (str(torch.__version__), torch.version.git_version, torch.version.cuda) != _ATEN:
-    return f"requires PyTorch {torch_version} (git revision {commit}, CUDA {cuda})"
+  if _torch_build() not in (_ATEN, _FLEX_NIGHTLY):
+    torch_version, commit, cuda = _ATEN
+    nightly, nightly_commit, nightly_cuda = _FLEX_NIGHTLY
+    return (
+      f"requires PyTorch {torch_version} (git revision {commit}, CUDA {cuda}) "
+      f"or {nightly} (git revision {nightly_commit}, CUDA {nightly_cuda})"
+    )
   return _package_problem()
 
 
 def require_warpdrive_qk() -> None:
-  """Validate the pinned runtime at Spark opt-in, after its device check."""
+  """Validate the pinned runtime after the Spark device check."""
   if (problem := _runtime_problem()) is not None:
     raise ValueError(f"qk-warpdrive {problem}.")
 
@@ -194,12 +213,78 @@ def _compiled_qk() -> _CompiledQK:
   return compile_qk()
 
 
+def _launch_qk(
+  qkv: Tensor, w_q: Tensor, w_k: Tensor, cos: Tensor, sin: Tensor
+) -> tuple[Tensor, Tensor]:
+  compiled = _compiled_qk()
+  # Native Q and K have separate storage and token-major strides.
+  q = torch.empty(
+    (1, qkv.size(1), _HEADS, _HEAD_DIM), device=qkv.device, dtype=qkv.dtype
+  )
+  k = torch.empty_like(q)
+  compiled(qkv[0], w_q, w_k, cos[0], sin[0], q[0], k[0])
+  _warmed_devices.add(qkv.device)
+  return q.transpose(1, 2), k.transpose(1, 2)
+
+
+def _nightly_qk(
+  attention: Ideogram4_6Attention,
+  qkv: Tensor,
+  w_q: Tensor,
+  w_k: Tensor,
+  cos: Tensor,
+  sin: Tensor,
+) -> tuple[Tensor, Tensor] | None:
+  key = (qkv.device, qkv.size(1))
+  checked = _nightly_checked.get(key)
+  if checked is not None:
+    return _launch_qk(qkv, w_q, w_k, cos, sin) if checked else None
+  if torch.cuda.is_current_stream_capturing():
+    return None  # No compilation or host-side comparison inside capture.
+
+  with _nightly_check_lock:
+    checked = _nightly_checked.get(key)
+    if checked is not None:
+      return _launch_qk(qkv, w_q, w_k, cos, sin) if checked else None
+    try:
+      candidate = _launch_qk(qkv, w_q, w_k, cos, sin)
+    except torch.OutOfMemoryError:
+      raise
+    except Exception:
+      logger.warning(
+        "WarpDrive Q/K unavailable for %s; using packed Q/K", key, exc_info=True
+      )
+      _nightly_checked[key] = False
+      return None
+
+    # Reenter the real packed route with only WarpDrive bypassed.
+    token = _checking_packed.set(True)
+    try:
+      packed = attention._normalize_and_rotate(qkv, cos, sin)
+    finally:
+      _checking_packed.reset(token)
+    checked = all(
+      torch.equal(actual.view(torch.int16), expected.view(torch.int16))
+      for actual, expected in zip(candidate, packed, strict=True)
+    )
+    _nightly_checked[key] = checked
+    if not checked:
+      logger.warning("WarpDrive Q/K bitwise mismatch for %s; using packed Q/K", key)
+      return packed
+    logger.info(
+      "WarpDrive Q/K active on %s for %d tokens: first edit input matched packed Q/K bitwise",
+      *key,
+    )
+    return candidate
+
+
 def maybe_warpdrive_qk(
   attention: Ideogram4_6Attention, qkv: Tensor, cos: Tensor, sin: Tensor
 ) -> tuple[Tensor, Tensor] | None:
   """Try the fused launch after the model has selected the canonical packed rotary."""
   if (
-    type(qkv) not in (Tensor, nn.Parameter)
+    _checking_packed.get()
+    or type(qkv) not in (Tensor, nn.Parameter)
     or not qkv.is_cuda
     or not torch.is_inference_mode_enabled()
     or torch.is_autocast_enabled("cuda")
@@ -219,7 +304,7 @@ def maybe_warpdrive_qk(
   ):
     return None
 
-  # The pinned Inductor rotary implements negation as +0 minus x. Eager
+  # The stable Inductor rotary implements negation as +0 minus x. Eager
   # negation has a different zero sign, including when a stance bypasses it.
   from torch._dynamo import config, eval_frame
 
@@ -234,12 +319,8 @@ def maybe_warpdrive_qk(
     return None
 
   with torch.cuda.device(device):
+    if _torch_build() == _FLEX_NIGHTLY:
+      return _nightly_qk(attention, qkv, w_q, w_k, cos, sin)
     if device not in _warmed_devices and torch.cuda.is_current_stream_capturing():
       return None  # compile and load the module on this device outside capture
-    compiled = _compiled_qk()
-    # Native Q and K have separate storage and token-major strides.
-    q = torch.empty((1, qkv.size(1), _HEADS, _HEAD_DIM), device=device, dtype=qkv.dtype)
-    k = torch.empty_like(q)
-    compiled(qkv[0], w_q, w_k, cos[0], sin[0], q[0], k[0])
-    _warmed_devices.add(device)
-  return q.transpose(1, 2), k.transpose(1, 2)
+    return _launch_qk(qkv, w_q, w_k, cos, sin)
