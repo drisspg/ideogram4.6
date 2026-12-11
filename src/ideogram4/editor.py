@@ -11,9 +11,12 @@ import json
 import logging
 import secrets
 import socket
+import sys
 import threading
 from collections.abc import AsyncIterator
+from contextlib import redirect_stdout
 from dataclasses import dataclass, field, replace
+from importlib import import_module
 from pathlib import Path
 from time import perf_counter
 from typing import Annotated
@@ -580,6 +583,26 @@ def default_fp8_fusions() -> frozenset[str]:
   return frozenset()
 
 
+def _import_qwen_for_editor() -> None:
+  """Keep two Transformers docstring diagnostics out of the startup console."""
+  # auto_docstring prints directly to stdout, not via logging or warnings.
+  # Import before serving requests so the redirect never spans a live edit.
+  output = io.StringIO()
+  ignored: set[str] = set()
+  try:
+    with redirect_stdout(output):
+      module = import_module("transformers.models.qwen3_vl.modeling_qwen3_vl")
+    ignored = {
+      f"[ERROR] `{field}` is part of Qwen3VLCausalLMOutputWithPast.__init__'s signature, "
+      f"but not documented. Make sure to add it to the docstring of the function in {module.__file__}."
+      for field in ("loss", "logits")
+    }
+  finally:
+    for line in output.getvalue().splitlines(keepends=True):
+      if line.rstrip("\r\n") not in ignored:
+        sys.stdout.write(line)
+
+
 main = typer.Typer(
   add_completion=False,
   pretty_exceptions_enable=False,
@@ -668,6 +691,7 @@ def serve(
     torch.version.cuda,
     precision,
   )
+  _import_qwen_for_editor()
   models = EditorModels(
     default=precision,
     weights=weights,

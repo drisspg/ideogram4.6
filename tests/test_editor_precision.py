@@ -23,6 +23,30 @@ from typer.testing import CliRunner
 from ideogram4 import autoencoder, editor, low_precision, quantized_loading
 
 
+def test_qwen_startup_preserves_other_import_messages(monkeypatch, capsys):
+  module = SimpleNamespace(
+    __file__="/lib/transformers/models/qwen3_vl/modeling_qwen3_vl.py"
+  )
+
+  def diagnostic(field):
+    return (
+      f"[ERROR] `{field}` is part of Qwen3VLCausalLMOutputWithPast.__init__'s signature, "
+      f"but not documented. Make sure to add it to the docstring of the function in {module.__file__}."
+    )
+
+  def import_qwen(name):
+    print(diagnostic("loss"), diagnostic("logits"), diagnostic("other"), sep="\n")
+    print("[ERROR] unrelated import diagnostic")
+    return module
+
+  monkeypatch.setattr(editor, "import_module", import_qwen)
+  editor._import_qwen_for_editor()
+  assert capsys.readouterr().out.splitlines() == [
+    diagnostic("other"),
+    "[ERROR] unrelated import diagnostic",
+  ]
+
+
 @pytest.fixture
 def cache(tmp_path, monkeypatch):
   """Tiny component manifests in a real offline Hub cache layout."""
