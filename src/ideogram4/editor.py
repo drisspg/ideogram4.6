@@ -116,14 +116,23 @@ def photo_to_png(data: bytes) -> bytes:
           image = image.convert(
             mode
           )  # The profile describes colors, not palette indices.
+        # LittleCMS does not carry alpha from grayscale to RGB.
+        alpha = image.getchannel("A") if image.mode == "LA" else None
+        if alpha is not None:
+          image = image.getchannel("L")
         try:
           image = ImageCms.profileToProfile(
-            image, io.BytesIO(profile), ImageCms.createProfile("sRGB"), outputMode=mode
+            image,
+            io.BytesIO(profile),
+            ImageCms.createProfile("sRGB"),
+            outputMode="RGB" if alpha is not None else mode,
           )
         except ImageCms.PyCMSError as exc:
           raise ValueError(
             "Could not convert this photo’s color profile to sRGB."
           ) from exc
+        if alpha is not None:
+          image.putalpha(alpha)
       else:
         image = image.convert(mode)
     width, height = image.size

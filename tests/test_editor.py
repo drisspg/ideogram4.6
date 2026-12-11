@@ -117,6 +117,20 @@ def test_photo_conversion_applies_profile_but_removes_private_metadata(palette):
     assert not png.getexif() and "icc_profile" not in png.info
 
 
+def test_profiled_grayscale_tiff_preserves_alpha():
+  # Build a gray profile using the sRGB profile's white point and tone curve.
+  profile = bytearray(
+    ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+  )
+  profile[16:20] = b"GRAY"
+  source = io.BytesIO()
+  Image.new("LA", (256, 256), (64, 127)).save(
+    source, "TIFF", icc_profile=bytes(profile).replace(b"rTRC", b"kTRC")
+  )
+  with Image.open(io.BytesIO(editor.photo_to_png(source.getvalue()))) as png:
+    assert png.getpixel((0, 0)) == (64, 64, 64, 127)
+
+
 def test_two_images_are_ordered_and_primary_controls_output():
   class TwoImageModel:
     config = Ideogram4_6PipelineConfig()
