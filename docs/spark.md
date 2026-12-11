@@ -63,7 +63,7 @@ FlexGEMM with the QuACK backend for the four measured large FP8 projection
 shapes. It multiplies the FP32 accumulator by the activation-row and
 weight-column scales *before* storing BF16. The editor does not run this
 expression eagerly: an eager FP8 intermediate would change the answer.
-Short sequences and unsupported feature widths retain `torch._scaled_mm`. The large-row selector covers 4,096 through 24,576 rows; the checked-in reproduction sweep stops at 12,033, so the upper end is extrapolated.
+Short sequences and unsupported feature widths retain `torch._scaled_mm`. Eligible projections use the selected large-row backend from 4,096 rows upward. The checked-in sweep stops at 12,033; larger row counts are supported by the selector, not measured speedups.
 
 `IDEOGRAM_FP8_BACKEND=auto` (default) uses PyTorch on other builds. To
 compare on Spark, select `flex`, `quack` (standalone pinned `.[quack]`), or

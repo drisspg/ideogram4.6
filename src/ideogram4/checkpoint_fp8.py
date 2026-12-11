@@ -75,7 +75,7 @@ def pack_rows(rows: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 FLEX_TORCH_REVISION = "bb6a67499572a6101c53a0e26cb0f0df45793794"
 QUACK_REVISION = "8bfb6922996e72e2898f575b96d7fb19f46fb8d9"
 QUACK_SHAPES = {(4608, 12288), (12288, 4608), (4608, 13824), (4608, 4608)}
-QUACK_ROWS = (4096, 24576)
+MIN_QUACK_ROWS = 4096
 
 
 def requested_fp8_backend() -> str:
@@ -269,7 +269,7 @@ class _CheckpointFP8Linear(nn.Module):
     output_shape = (*row_shape, self.out_features)
     if m == 0:
       return activation.new_empty(output_shape, dtype=self.compute_dtype)
-    backend = self.backend if QUACK_ROWS[0] <= m <= QUACK_ROWS[1] else "torch"
+    backend = self.backend if m >= MIN_QUACK_ROWS else "torch"
     if backend == "flex":
       result = flex_backend()(
         activation, self.weight.t(), scale, self.weight_scale[None, :]

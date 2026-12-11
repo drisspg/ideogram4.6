@@ -97,14 +97,14 @@ def test_unpinned_install_is_rejected(monkeypatch):
     (15, "flex", "torch"),
     (16, "flex", "flex"),
     (17, "flex", "flex"),
-    (18, "flex", "torch"),
+    (24577, "flex", "flex"),
     (16, "quack", "quack"),
     (16, "torch", "torch"),
   ],
 )
 def test_dispatch_pack_scales_and_bias(monkeypatch, m, backend, expected_backend):
   # Small CPU substitutes exercise the production forward, including padded rows.
-  monkeypatch.setattr(fp8, "QUACK_ROWS", (16, 17))
+  monkeypatch.setattr(fp8, "MIN_QUACK_ROWS", 16)
   layer = fp8._CheckpointFP8Linear.__new__(fp8._CheckpointFP8Linear)
   nn.Module.__init__(layer)
   layer.in_features, layer.out_features = 16, 16
@@ -178,7 +178,7 @@ def test_gpu_flex_precision_and_fresh_scale_captures(monkeypatch):
   )
   monkeypatch.setenv("IDEOGRAM_FP8_BACKEND", "flex")
   monkeypatch.setattr(fp8, "QUACK_SHAPES", {(512, 144)})
-  monkeypatch.setattr(fp8, "QUACK_ROWS", (160, 160))
+  monkeypatch.setattr(fp8, "MIN_QUACK_ROWS", 160)
   layer = Fp8Linear(512, 144, bias=False, compute_dtype=torch.bfloat16).cuda()
   layer.weight.zero_()
   layer.weight[0, :2] = torch.tensor([20, 6], device="cuda").to(layer.weight.dtype)

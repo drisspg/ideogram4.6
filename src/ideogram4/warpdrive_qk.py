@@ -43,14 +43,11 @@ _PACKAGES = (
 )
 _HEADS, _HEAD_DIM = 18, 256
 _EPS = 1e-5
-# Stable has no first-use comparison; retain its two verified lengths.
-_STABLE_TOKENS = frozenset({1300, 6432})
 _ALIGNMENT = 8  # one vector of four BF16 values
 _CompiledQK = Callable[[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor], None]
-_warmed_devices: set[torch.device] = set()
 # All other dimensions, dtypes and strides are fixed by the eligibility guards.
-_nightly_checked: dict[tuple[torch.device, int], bool] = {}
-_nightly_check_lock = Lock()
+_checked_shapes: dict[tuple[torch.device, int], bool] = {}
+_check_lock = Lock()
 _checking_packed = ContextVar("checking_packed", default=False)
 
 
@@ -192,7 +189,6 @@ def _packed_layout(
   return (
     # Keep packed byte offsets representable in signed 32-bit index arithmetic.
     0 < qkv.numel() * qkv.element_size() <= 2**31 - 1
-    and (_torch_build() == _FLEX_NIGHTLY or tokens in _STABLE_TOKENS)
     and qkv.stride() == (tokens * 3 * width, 3 * width, width, _HEAD_DIM, 1)
     and all(w.shape == (_HEAD_DIM,) and w.stride() == (1,) for w in (w_q, w_k))
     and all(
@@ -225,11 +221,10 @@ def _launch_qk(
   )
   k = torch.empty_like(q)
   compiled(qkv[0], w_q, w_k, cos[0], sin[0], q[0], k[0])
-  _warmed_devices.add(qkv.device)
   return q.transpose(1, 2), k.transpose(1, 2)
 
 
-def _nightly_qk(
+def _checked_qk(
   attention: Ideogram4_6Attention,
   qkv: Tensor,
   w_q: Tensor,
@@ -238,14 +233,14 @@ def _nightly_qk(
   sin: Tensor,
 ) -> tuple[Tensor, Tensor] | None:
   key = (qkv.device, qkv.size(1))
-  checked = _nightly_checked.get(key)
+  checked = _checked_shapes.get(key)
   if checked is not None:
     return _launch_qk(qkv, w_q, w_k, cos, sin) if checked else None
   if torch.cuda.is_current_stream_capturing():
     return None  # No compilation or host-side comparison inside capture.
 
-  with _nightly_check_lock:
-    checked = _nightly_checked.get(key)
+  with _check_lock:
+    checked = _checked_shapes.get(key)
     if checked is not None:
       return _launch_qk(qkv, w_q, w_k, cos, sin) if checked else None
     try:
@@ -256,7 +251,7 @@ def _nightly_qk(
       logger.warning(
         "WarpDrive Q/K unavailable for %s; using packed Q/K", key, exc_info=True
       )
-      _nightly_checked[key] = False
+      _checked_shapes[key] = False
       return None
 
     # Reenter the real packed route with only WarpDrive bypassed.
@@ -269,7 +264,7 @@ def _nightly_qk(
       torch.equal(actual.view(torch.int16), expected.view(torch.int16))
       for actual, expected in zip(candidate, packed, strict=True)
     )
-    _nightly_checked[key] = checked
+    _checked_shapes[key] = checked
     if not checked:
       logger.warning("WarpDrive Q/K bitwise mismatch for %s; using packed Q/K", key)
       return packed
@@ -321,8 +316,4 @@ def maybe_warpdrive_qk(
     return None
 
   with torch.cuda.device(device):
-    if _torch_build() == _FLEX_NIGHTLY:
-      return _nightly_qk(attention, qkv, w_q, w_k, cos, sin)
-    if device not in _warmed_devices and torch.cuda.is_current_stream_capturing():
-      return None  # compile and load the module on this device outside capture
-    return _launch_qk(qkv, w_q, w_k, cos, sin)
+    return _checked_qk(attention, qkv, w_q, w_k, cos, sin)

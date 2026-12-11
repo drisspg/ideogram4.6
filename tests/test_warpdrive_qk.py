@@ -114,8 +114,7 @@ def spark_on_cpu(monkeypatch, tmp_path):
   monkeypatch.setattr(torch.version, "cuda", "13.0")
   real_compile = torch.compile
   monkeypatch.setattr(torch, "compile", lambda **_: lambda fn: Mock(wraps=fn))
-  monkeypatch.setattr(policy, "_warmed_devices", set())
-  monkeypatch.setattr(policy, "_nightly_checked", {})
+  monkeypatch.setattr(policy, "_checked_shapes", {})
   versions = {
     "attn-gym": "0.0.22.dev16+g12487231b",
     "nvidia-cutlass-dsl": "4.8.1",
@@ -150,8 +149,8 @@ def spark_on_cpu(monkeypatch, tmp_path):
     cached.cache_clear()
 
   def launch(qkv, w_q, w_k, cos, sin, q, k):
-    q.fill_(7)
-    k.fill_(-3)
+    q.fill_(1)
+    k.fill_(1)
 
   compile_kernel = Mock(return_value=Mock(side_effect=launch))
   monkeypatch.setitem(
@@ -227,16 +226,15 @@ def test_wrapped_forward_falls_back_and_restored_bound_method_launches(
   monkeypatch.setattr(module, "forward", native)
   q, k, v = run_attention(attention, cos, sin)
   compile_kernel.assert_called_once()
-  attention.packed_qk_rotary.assert_called_once()
+  assert attention.packed_qk_rotary.call_count == 2  # Fallback, then first-use check.
   assert q.stride() == k.stride() == (1300 * 4608, 256, 4608, 1)
   assert len({t.untyped_storage().data_ptr() for t in (q, k, v)}) == 3
-  assert q[0, 0, 0, 0] == 7 and k[0, 0, 0, 0] == -3
+  assert q[0, 0, 0, 0] == 1 and k[0, 0, 0, 0] == 1
 
 
 @pytest.mark.parametrize(
   "ineligible",
   [
-    "tokens",
     "stride",
     "unaligned",
     "named",
@@ -250,7 +248,7 @@ def test_ineligible_call_uses_packed_fallback(
   spark_on_cpu, run_attention, ineligible, monkeypatch
 ):
   compile_kernel = spark_on_cpu.compile
-  pipe, attention, cos, sin = cpu_attention(1299 if ineligible == "tokens" else 1300)
+  pipe, attention, cos, sin = cpu_attention()
   activate_spark_fusions(pipe, {"qk-warpdrive"})
   deltas = []
   match ineligible:
@@ -317,7 +315,7 @@ def test_cold_capture_falls_back_but_warm_capture_launches(
   run_attention(attention, cos, sin)
   compile_kernel.assert_called_once()
   assert compile_kernel.return_value.call_count == 2
-  attention.packed_qk_rotary.assert_called_once()
+  assert attention.packed_qk_rotary.call_count == 2
 
 
 @pytest.fixture
@@ -365,10 +363,11 @@ def test_nightly_checks_first_use_and_keeps_decision(
 
 
 @torch.inference_mode()
-def test_nightly_checks_new_shape_outside_capture(
-  flex_nightly_on_cpu, run_attention, monkeypatch
-):
-  compile_kernel = flex_nightly_on_cpu
+@pytest.mark.parametrize("build", ["spark_on_cpu", "flex_nightly_on_cpu"])
+def test_checks_new_shape_outside_capture(build, request, run_attention, monkeypatch):
+  compile_kernel = request.getfixturevalue(build)
+  if build == "spark_on_cpu":
+    compile_kernel = compile_kernel.compile
 
   def launch(qkv, w_q, w_k, cos, sin, q, k):
     q.fill_(1)
@@ -427,7 +426,7 @@ def test_attention_capture_keeps_packed_rotary_compilable(monkeypatch, run_atten
   os.getenv("IDEOGRAM_TEST_WARPDRIVE_QK_GPU") != "1",
   reason="opt in on a reserved SM121 with stable CUDA PyTorch and pinned WarpDrive dependencies",
 )
-@pytest.mark.parametrize("tokens", [1300, 6432])
+@pytest.mark.parametrize("tokens", [1300, 1379, 6432])
 @torch.inference_mode()
 def test_cuda_warpdrive_matches_packed_qk_bits_and_launches_one_kernel(
   tokens, run_attention, tmp_path
