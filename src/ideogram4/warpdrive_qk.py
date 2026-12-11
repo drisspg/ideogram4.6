@@ -43,8 +43,8 @@ _PACKAGES = (
 )
 _HEADS, _HEAD_DIM = 18, 256
 _EPS = 1e-5
-# Frozen singleton jacket and balcony edit routes, respectively.
-_TOKENS = frozenset({1300, 6432})
+# Stable has no first-use comparison; retain its two verified lengths.
+_STABLE_TOKENS = frozenset({1300, 6432})
 _ALIGNMENT = 8  # one vector of four BF16 values
 _CompiledQK = Callable[[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor], None]
 _warmed_devices: set[torch.device] = set()
@@ -190,7 +190,9 @@ def _packed_layout(
   tokens = qkv.size(1)
   width = _HEADS * _HEAD_DIM
   return (
-    tokens in _TOKENS
+    # Keep packed byte offsets representable in signed 32-bit index arithmetic.
+    0 < qkv.numel() * qkv.element_size() <= 2**31 - 1
+    and (_torch_build() == _FLEX_NIGHTLY or tokens in _STABLE_TOKENS)
     and qkv.stride() == (tokens * 3 * width, 3 * width, width, _HEAD_DIM, 1)
     and all(w.shape == (_HEAD_DIM,) and w.stride() == (1,) for w in (w_q, w_k))
     and all(

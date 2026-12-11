@@ -382,7 +382,8 @@ def test_nightly_checks_new_shape_outside_capture(
   run_attention(attention, cos, sin)
   compile_kernel.return_value.assert_called_once()
 
-  pipe, attention, cos, sin = cpu_attention(6432)
+  # Odd, non-fixture token counts must get their own first-use comparison.
+  pipe, attention, cos, sin = cpu_attention(1379)
   activate_spark_fusions(pipe, {"qk-warpdrive"})
   capturing = True
   run_attention(attention, cos, sin)
