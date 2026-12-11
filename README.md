@@ -111,7 +111,7 @@ uvx --from huggingface-hub hf auth login
 uvx --from huggingface-hub hf download ideogram-ai/Ideogram-4.6-dev-fp8 --revision ba43c51b4e8d93cf5f191205be0aa7b4a4dd4e72
 ```
 
-**Start the server** from the checkout. uv installs the editor dependencies on first use and reuses the environment on later runs:
+**Start the server** from the checkout on DGX Spark (Linux AArch64, CUDA 13.2-compatible driver). uv installs the pinned PyTorch nightly and editor dependencies on first use, then reuses that environment:
 
 ```bash
 uv run start_server.py
@@ -119,9 +119,9 @@ uv run start_server.py
 
 Open <http://127.0.0.1:7860> on the Spark. From a laptop, first run `ssh -N -L 7860:127.0.0.1:7860 USER@SPARK`, then open the same URL locally.
 
-**No flags needed:** the server starts in FP8 with unmasked single-image attention and denoiser optimization enabled. On a compatible stable Spark build it also enables the FP8 fusion preset. Compilation can make the first edit slower; unmasked attention can change pixels slightly compared with the explicit mask.
+**No flags needed:** FP8 uses compiled FlexGEMM for eligible large projections on GB10. Short sequences still use `torch._scaled_mm`. The launcher pins the [verified cu132 nightly](docs/spark-nightly.md), not a moving nightly; no separate install or backend flag is needed. Set `IDEOGRAM_FP8_BACKEND=torch` to compare against native PyTorch.
 
-**Want FP8 FlexGEMM?** The one-line launcher pins stable PyTorch 2.12.0 and does not use FlexGEMM. Install the [verified cu132 nightly](docs/spark-nightly.md#public-source-install), then run `IDEOGRAM_FP8_BACKEND=flex .venv-spark-nightly/bin/python -m ideogram4.editor`. On GB10 this uses compiled FlexGEMM for eligible large FP8 projections; short sequences still use `torch._scaled_mm`. The stable-only fusion preset does not automatically carry over.
+Unmasked single-image attention and denoiser optimization are on. Compilation can make the first edit slower; unmasked attention can change pixels slightly compared with the explicit mask.
 
 | To change… | Pass at startup |
 | --- | --- |
@@ -129,7 +129,7 @@ Open <http://127.0.0.1:7860> on the Spark. From a laptop, first run `ssh -N -L 7
 | Checkpoint | `--weights /path/to/checkpoint` for the startup precision. |
 | Listen address | `--host` and `--port` (default: `127.0.0.1:7860`). Keep loopback unless you trust everyone on the network. |
 | Attention or denoiser | `--no-unmasked-single-sample` restores the explicit mask; `--no-optimize-denoiser` turns off conditioning reuse and the denoiser compile option. |
-| FP8 fusions | Automatic preset: `residual-aten`, `qk`, `text`, `vae`, `swiglu-pack`, `norm-pack`. Use `--no-fp8-fusion` for none, or repeat `--fp8-fusion REGION` to **replace** the preset. [WarpDrive Q/K](docs/warpdrive.md#packed-qk-on-spark) is opt-in. |
+| FP8 fusions | Separate from FlexGEMM. On compatible **stable** Spark builds only, the automatic preset is: `residual-aten`, `qk`, `text`, `vae`, `swiglu-pack`, `norm-pack`. Use `--no-fp8-fusion` for none, or repeat `--fp8-fusion REGION` to **replace** the preset. [WarpDrive Q/K](docs/warpdrive.md#packed-qk-on-spark) is opt-in. |
 
 For example, `uv run start_server.py --precision mxfp8` starts in MXFP8. Hardware support does not guarantee lower latency: in the [four-edit Spark comparison](docs/benchmarks/spark-quantization.md#same-input-runtime-by-editor-profile-before-the-kernel-changes), MXFP8 was slower than FP8 on all four edits but slightly closer to BF16 on average. See the [Spark guide](docs/spark.md#browser-editor) for profile details.
 

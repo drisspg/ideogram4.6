@@ -9,6 +9,8 @@ CuTeDSL 4.8.1 and TVM FFI 0.1.16. The project’s `quack` extra installs direct
 QuACK at `8bfb6922996e72e2898f575b96d7fb19f46fb8d9` for comparison with the
 separate QuACK backend vendored by the nightly’s FlexGEMM.
 
+For the browser editor, run `uv run start_server.py` from the checkout. It installs the verified nightly wheels directly and uses the nightly’s bundled FlexGEMM backend on supported GB10 projections. The manual environment below also includes research and comparison dependencies; it is not required for the launcher.
+
 ## Public-source install
 
 Run at the checkout root. The URLs are public wheel artifacts; when you already
