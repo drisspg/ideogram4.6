@@ -6,7 +6,6 @@ import json
 import logging
 import sys
 from collections.abc import Callable
-from contextvars import ContextVar
 from functools import cache
 from importlib.metadata import Distribution, PackageNotFoundError, distribution
 from importlib.util import find_spec
@@ -46,9 +45,8 @@ _EPS = 1e-5
 _ALIGNMENT = 8  # one vector of four BF16 values
 _CompiledQK = Callable[[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor], None]
 # All other dimensions, dtypes and strides are fixed by the eligibility guards.
-_checked_shapes: dict[tuple[torch.device, int], bool] = {}
-_check_lock = Lock()
-_checking_packed = ContextVar("checking_packed", default=False)
+_launchable_shapes: dict[tuple[torch.device, int], bool] = {}
+_launch_lock = Lock()
 
 
 def _import_matches(installed: Distribution, module: str, init: str) -> bool:
@@ -224,8 +222,7 @@ def _launch_qk(
   return q.transpose(1, 2), k.transpose(1, 2)
 
 
-def _checked_qk(
-  attention: Ideogram4_6Attention,
+def _try_launch_qk(
   qkv: Tensor,
   w_q: Tensor,
   w_k: Tensor,
@@ -233,14 +230,14 @@ def _checked_qk(
   sin: Tensor,
 ) -> tuple[Tensor, Tensor] | None:
   key = (qkv.device, qkv.size(1))
-  checked = _checked_shapes.get(key)
+  checked = _launchable_shapes.get(key)
   if checked is not None:
     return _launch_qk(qkv, w_q, w_k, cos, sin) if checked else None
   if torch.cuda.is_current_stream_capturing():
-    return None  # No compilation or host-side comparison inside capture.
+    return None  # Do not initialize the kernel during capture.
 
-  with _check_lock:
-    checked = _checked_shapes.get(key)
+  with _launch_lock:
+    checked = _launchable_shapes.get(key)
     if checked is not None:
       return _launch_qk(qkv, w_q, w_k, cos, sin) if checked else None
     try:
@@ -251,27 +248,11 @@ def _checked_qk(
       logger.warning(
         "WarpDrive Q/K unavailable for %s; using packed Q/K", key, exc_info=True
       )
-      _checked_shapes[key] = False
+      _launchable_shapes[key] = False
       return None
 
-    # Reenter the real packed route with only WarpDrive bypassed.
-    token = _checking_packed.set(True)
-    try:
-      packed = attention._normalize_and_rotate(qkv, cos, sin)
-    finally:
-      _checking_packed.reset(token)
-    checked = all(
-      torch.equal(actual.view(torch.int16), expected.view(torch.int16))
-      for actual, expected in zip(candidate, packed, strict=True)
-    )
-    _checked_shapes[key] = checked
-    if not checked:
-      logger.warning("WarpDrive Q/K bitwise mismatch for %s; using packed Q/K", key)
-      return packed
-    logger.info(
-      "WarpDrive Q/K active on %s for %d tokens: first edit input matched packed Q/K bitwise",
-      *key,
-    )
+    _launchable_shapes[key] = True
+    logger.info("WarpDrive Q/K active on %s for %d tokens", *key)
     return candidate
 
 
@@ -280,8 +261,7 @@ def maybe_warpdrive_qk(
 ) -> tuple[Tensor, Tensor] | None:
   """Try the fused launch after the model has selected the canonical packed rotary."""
   if (
-    _checking_packed.get()
-    or type(qkv) not in (Tensor, nn.Parameter)
+    type(qkv) not in (Tensor, nn.Parameter)
     or not qkv.is_cuda
     or not torch.is_inference_mode_enabled()
     or torch.is_autocast_enabled("cuda")
@@ -316,4 +296,4 @@ def maybe_warpdrive_qk(
     return None
 
   with torch.cuda.device(device):
-    return _checked_qk(attention, qkv, w_q, w_k, cos, sin)
+    return _try_launch_qk(qkv, w_q, w_k, cos, sin)

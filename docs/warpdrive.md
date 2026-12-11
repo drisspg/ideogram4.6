@@ -16,6 +16,6 @@ WarpDrive computes Q/K weighted RMS normalization and rotary position embeddings
 
 Both supported builds accept variable positive token counts: the launch grid scales with sequence length. It requires canonical singleton BF16 inputs with 18 heads of dimension 256 and a packed QKV buffer smaller than 2 GiB for 32-bit indexing. Ineligible inputs still use packed Q/K, including noncanonical layouts and overridden normalization. The packed route also stays in use when compilation is disabled or the default compiler stance/backend is overridden: eager and Inductor rotary do not always produce the same sign for zero.
 
-On both builds, the first eligible use outside CUDA graph capture on each device and shape compares the WarpDrive Q and K bits against the real packed outputs for that input. If the bits differ or WarpDrive cannot initialize, that device and shape keep using packed Q/K for the rest of the process. A passing sample enables subsequent WarpDrive calls without another comparison; it does not establish parity for future inputs. No nightly speedup has been measured.
+Eligible edits run WarpDrive directly, without also running packed Q/K to compare outputs. Results are not guaranteed bitwise identical to packed Q/K. A shape must first launch outside CUDA graph capture; if initialization fails it falls back to packed Q/K. No nightly whole-edit speedup has been established.
 
 To exercise the GPU regression tests, set `IDEOGRAM_TEST_WARPDRIVE_QK_GPU=1` and run `pytest -q tests/test_warpdrive_qk.py -k 'test_cuda_'` on a reserved stable SM121.

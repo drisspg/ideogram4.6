@@ -114,7 +114,7 @@ def spark_on_cpu(monkeypatch, tmp_path):
   monkeypatch.setattr(torch.version, "cuda", "13.0")
   real_compile = torch.compile
   monkeypatch.setattr(torch, "compile", lambda **_: lambda fn: Mock(wraps=fn))
-  monkeypatch.setattr(policy, "_checked_shapes", {})
+  monkeypatch.setattr(policy, "_launchable_shapes", {})
   versions = {
     "attn-gym": "0.0.22.dev16+g12487231b",
     "nvidia-cutlass-dsl": "4.8.1",
@@ -226,7 +226,7 @@ def test_wrapped_forward_falls_back_and_restored_bound_method_launches(
   monkeypatch.setattr(module, "forward", native)
   q, k, v = run_attention(attention, cos, sin)
   compile_kernel.assert_called_once()
-  assert attention.packed_qk_rotary.call_count == 2  # Fallback, then first-use check.
+  attention.packed_qk_rotary.assert_called_once()
   assert q.stride() == k.stride() == (1300 * 4608, 256, 4608, 1)
   assert len({t.untyped_storage().data_ptr() for t in (q, k, v)}) == 3
   assert q[0, 0, 0, 0] == 1 and k[0, 0, 0, 0] == 1
@@ -315,7 +315,7 @@ def test_cold_capture_falls_back_but_warm_capture_launches(
   run_attention(attention, cos, sin)
   compile_kernel.assert_called_once()
   assert compile_kernel.return_value.call_count == 2
-  assert attention.packed_qk_rotary.call_count == 2
+  attention.packed_qk_rotary.assert_called_once()
 
 
 @pytest.fixture
@@ -328,38 +328,29 @@ def flex_nightly_on_cpu(spark_on_cpu, monkeypatch):
   return spark_on_cpu.compile
 
 
-@pytest.mark.parametrize("result", ["match", "signed-zero", "unavailable"])
+@pytest.mark.parametrize("available", [True, False])
 @torch.inference_mode()
-def test_nightly_checks_first_use_and_keeps_decision(
-  flex_nightly_on_cpu, run_attention, result
+def test_nightly_runs_only_selected_implementation(
+  flex_nightly_on_cpu, run_attention, available
 ):
   compile_kernel = flex_nightly_on_cpu
-  pipe, attention, cos, sin = cpu_attention()
-  cos.zero_()
-  activate_spark_fusions(pipe, {"qk"})
-  expected = run_attention(attention, cos, sin)
+  pipe, attention, cos, sin = cpu_attention(1379)
   activate_spark_fusions(pipe, {"qk-warpdrive"})
+  if available:
 
-  def launch(qkv, w_q, w_k, cos, sin, q, k):
-    q.zero_()
-    k.zero_()
-    if result == "signed-zero":
-      k[0, 0, 0] = -0.0  # Numerically equal, but not bitwise equal.
+    def launch(qkv, w_q, w_k, cos, sin, q, k):
+      q.fill_(7)
+      k.fill_(-3)
 
-  if result == "unavailable":
-    compile_kernel.side_effect = ImportError("unavailable WarpDrive compiler")
-  else:
     compile_kernel.return_value.side_effect = launch
+  else:
+    compile_kernel.side_effect = ImportError("unavailable WarpDrive compiler")
   for _ in range(2):
-    actual = run_attention(attention, cos, sin)
-    for operand, reference in zip(actual, expected, strict=True):
-      assert torch.equal(operand.view(torch.int16), reference.view(torch.int16))
+    q, k, _ = run_attention(attention, cos, sin)
+    assert (q[0, 0, 0, 0], k[0, 0, 0, 0]) == ((7, -3) if available else (1, 1))
   compile_kernel.assert_called_once()
-  assert (
-    compile_kernel.return_value.call_count
-    == {"match": 2, "signed-zero": 1, "unavailable": 0}[result]
-  )
-  assert attention.packed_qk_rotary.call_count == (1 if result == "match" else 2)
+  assert compile_kernel.return_value.call_count == (2 if available else 0)
+  assert attention.packed_qk_rotary.call_count == (0 if available else 2)
 
 
 @torch.inference_mode()
@@ -381,7 +372,7 @@ def test_checks_new_shape_outside_capture(build, request, run_attention, monkeyp
   run_attention(attention, cos, sin)
   compile_kernel.return_value.assert_called_once()
 
-  # Odd, non-fixture token counts must get their own first-use comparison.
+  # Warm a new launch outside graph capture.
   pipe, attention, cos, sin = cpu_attention(1379)
   activate_spark_fusions(pipe, {"qk-warpdrive"})
   capturing = True
@@ -392,7 +383,7 @@ def test_checks_new_shape_outside_capture(build, request, run_attention, monkeyp
   capturing = True
   run_attention(attention, cos, sin)
   assert compile_kernel.return_value.call_count == 3
-  assert attention.packed_qk_rotary.call_count == 2
+  attention.packed_qk_rotary.assert_called_once()
 
 
 @torch.inference_mode()
