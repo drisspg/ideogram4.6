@@ -111,7 +111,7 @@ def test_resolution_changes_loaded_images_without_rewriting_history(
   page, posts = editor_page
   source = upload(page, "file", (1600, 900))
   reference = upload(page, "referenceFile", (1200, 1600), "JPEG")
-  page.get_by_label("Edit instruction").fill("Keep the composition")
+  page.get_by_label("What should change?").fill("Keep the composition")
 
   resolution = page.get_by_label("Edit resolution")
   resolution.select_option(label="Small · 0.5 MP")
@@ -168,7 +168,7 @@ def test_resolution_keeps_panorama_and_portrait_within_model_grid(
     page.get_by_label("Edit resolution").select_option(label=selection)
   upload(page, "file", (5400, 900))
   upload(page, "referenceFile", (900, 5400))
-  page.get_by_label("Edit instruction").fill("Keep the aspect ratio")
+  page.get_by_label("What should change?").fill("Keep the aspect ratio")
   generate(page, 1)
   assert submitted_size(posts[0], "image") == expected
   assert submitted_size(posts[0], "reference") == expected[::-1]
