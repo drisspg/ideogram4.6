@@ -106,7 +106,20 @@ def cache(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def service(cache, monkeypatch):
+def downloads(monkeypatch):
+  """Record startup download attempts against a Hub that is never reachable."""
+  attempts = []
+
+  def no_network(repo_id, *, revision, allow_patterns):
+    attempts.append((repo_id, revision, allow_patterns))
+    raise ConnectionError("synthetic offline Hub")
+
+  monkeypatch.setattr(editor, "snapshot_download", no_network)
+  return attempts
+
+
+@pytest.fixture
+def service(cache, downloads, monkeypatch):
   monkeypatch.setattr(torch.version, "cuda", "synthetic")
   monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
   monkeypatch.setattr(torch.cuda, "is_initialized", lambda: False)
@@ -533,6 +546,48 @@ def test_default_out_of_memory_does_not_block_smaller_profile(service, monkeypat
   with service.start("--precision", "bf16") as client:
     assert client.get("/api/health").json()["precision"] is None
     assert last_event(edit(client, "fp8"))["type"] == "result"
+
+
+def test_startup_downloads_missing_default_checkpoint(service, cache, monkeypatch):
+  shard = cache["fp8"] / "transformer/shard1.safetensors"
+  shard.unlink()
+  requested = []
+
+  def download(repo_id, *, revision, allow_patterns):
+    requested.append((repo_id, revision, allow_patterns))
+    shard.touch()
+
+  monkeypatch.setattr(editor, "snapshot_download", download)
+  with service.start() as client:
+    assert client.get("/api/health").json()["precision"] == "fp8"
+  checkpoint = editor.CHECKPOINTS["fp8"]
+  assert requested == [
+    (
+      checkpoint.repo,
+      checkpoint.revision,
+      ["transformer/*", "text_encoder/*", "vae/*", "tokenizer/*"],
+    )
+  ]
+  assert service.loaded == ["fp8"]
+
+
+def test_cached_or_opted_out_startup_skips_download(service, cache, downloads):
+  with service.start():
+    pass
+  (cache["fp8"] / "transformer/shard1.safetensors").unlink()
+  with service.start("--no-download"):
+    pass
+  assert downloads == []
+
+
+def test_failed_download_tells_the_editor_how_to_get_weights(service, cache, downloads):
+  for root in (cache["fp8"], cache["bf16"]):
+    (root / "transformer/shard1.safetensors").unlink()
+  with service.start() as client:
+    message = client.get("/api/health").json()["message"]
+  repo = editor.CHECKPOINTS["fp8"].repo
+  assert [attempt[0] for attempt in downloads] == [repo]
+  assert f"https://huggingface.co/{repo}" in message and "hf auth login" in message
 
 
 def test_no_local_checkpoints_report_waiting_until_weights_arrive(service, cache):

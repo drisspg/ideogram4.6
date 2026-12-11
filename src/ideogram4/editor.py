@@ -27,7 +27,7 @@ import anyio
 import torch
 import typer
 import uvicorn
-from huggingface_hub import hf_hub_download
+from huggingface_hub import hf_hub_download, snapshot_download
 from huggingface_hub.errors import LocalEntryNotFoundError
 from PIL import Image, ImageChops, ImageCms, ImageOps
 from starlette.applications import Starlette
@@ -203,6 +203,9 @@ def resolve_bind_address(host: str) -> str:
   return address
 
 
+SERVING_COMPONENTS = ("transformer", "text_encoder", "vae", "tokenizer")
+
+
 @dataclass(frozen=True)
 class Checkpoint:
   repo: str
@@ -210,6 +213,23 @@ class Checkpoint:
   transformer_index_sha256: str
   encoder_config_sha256: str
   indexed_encoder: bool = True
+
+  @property
+  def setup_steps(self) -> str:
+    return (
+      f"Accept the license at https://huggingface.co/{self.repo}, log in with "
+      "`uvx --from huggingface-hub hf auth login` (or set HF_TOKEN), then restart the "
+      f"editor to download it, or run `uvx --from huggingface-hub hf download {self.repo} "
+      f"--revision {self.revision}`."
+    )
+
+  def download(self) -> None:
+    """Fetch the serving components of this pinned revision into the Hub cache."""
+    snapshot_download(
+      self.repo,
+      revision=self.revision,
+      allow_patterns=[f"{component}/*" for component in SERVING_COMPONENTS],
+    )
 
   def resolve(self, weights: str | None) -> Path:
     """Resolve only local files and reject partial or mislabeled snapshots before eviction."""
@@ -262,8 +282,7 @@ class Checkpoint:
           raise FileNotFoundError(f"missing {filename.relative_to(root)}")
     except (LocalEntryNotFoundError, OSError, KeyError, TypeError, ValueError) as exc:
       raise ValueError(
-        f"Cannot use {self.repo} locally ({exc}). Install the complete official checkpoint "
-        f"with `hf download {self.repo} --revision {self.revision}` and check --weights."
+        f"Cannot use {self.repo} locally ({exc}). {self.setup_steps}"
       ) from exc
     return root
 
@@ -327,6 +346,30 @@ class EditorModels:
       require_native_support(kind)
       return CHECKPOINTS["bf16"].resolve(override)
     return CHECKPOINTS[kind].resolve(override)
+
+  @property
+  def default_checkpoint(self) -> Checkpoint:
+    return CHECKPOINTS["bf16" if self.default in NATIVE_PROFILES else self.default]
+
+  def download_default(self) -> None:
+    """Download the startup checkpoint when no override is given and the cache is incomplete."""
+    checkpoint = self.default_checkpoint
+    if self.weights not in (None, checkpoint.repo):
+      return
+    try:
+      checkpoint.resolve(None)
+      return
+    except ValueError:
+      pass
+    logger.info(
+      "Downloading %s at %s (first run only)…", checkpoint.repo, checkpoint.revision
+    )
+    try:
+      checkpoint.download()
+    except OSError as exc:  # Hub HTTP, gating, offline, and disk errors are all OSErrors.
+      logger.warning(
+        "Could not download %s: %s. %s", checkpoint.repo, exc, checkpoint.setup_steps
+      )
 
   def choices(self) -> dict[str, dict[str, str | bool]]:
     choices: dict[str, dict[str, str | bool]] = {}
@@ -405,7 +448,9 @@ def create_app(
   async def health(request: Request) -> Response:
     profiles = {}
     available = True
+    setup = ""
     if isinstance(pipe, EditorModels):
+      setup = pipe.default_checkpoint.setup_steps
       choices = await anyio.to_thread.run_sync(pipe.choices)
       available = any(option["available"] for option in choices.values())
       profiles = {
@@ -416,7 +461,7 @@ def create_app(
     occupied = busy.locked()
     message = "GPU busy" if occupied else "Spark ready"
     if not occupied and not available:
-      message = "No precision available. Install a supported local checkpoint; checking again shortly."
+      message = f"No precision available. {setup} Checking again shortly."
     return JSONResponse(
       {
         "ready": not occupied and available,
@@ -757,6 +802,13 @@ def serve(
       rich_help_panel="Performance",
     ),
   ] = False,
+  download: Annotated[
+    bool,
+    typer.Option(
+      help="Download the startup checkpoint from Hugging Face when it is not cached.",
+      rich_help_panel="Model",
+    ),
+  ] = True,
 ) -> None:
   """Start the local image editor. One pipeline serves edits; nothing is archived."""
   if precision not in PRECISION_LABELS:
@@ -794,6 +846,8 @@ def serve(
       optimize_denoiser=optimize_denoiser,
     ),
   )
+  if download:
+    models.download_default()
   try:
     models.select(models.default)
   except (ValueError, torch.OutOfMemoryError) as exc:
