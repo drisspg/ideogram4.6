@@ -68,6 +68,21 @@ def test_file_size_limit_excludes_multipart_overhead(monkeypatch):
       assert response.status_code == expected
 
 
+def test_convert_phone_photo_to_editable_png():
+  heif = pytest.importorskip("pillow_heif")
+  data = io.BytesIO()
+  heif.from_pillow(Image.new("RGB", (320, 256), "red")).save(data)
+  with TestClient(create_app(EditModel()), base_url="http://localhost") as client:
+    assert client.post("/api/convert-heif", content=data.getvalue()).status_code == 403
+    client.headers["X-Editor-Request"] = "1"
+    response = client.post("/api/convert-heif", content=data.getvalue())
+    assert response.status_code == 200, response.text[:128]
+    with Image.open(io.BytesIO(response.content)) as im:
+      assert im.format == "PNG" and im.size == (320, 256)
+      assert im.convert("RGB").getpixel((10, 10))[0] > 245
+    assert client.post("/api/convert-heif", content=b"not HEIF").status_code == 400
+
+
 def test_two_images_are_ordered_and_primary_controls_output():
   class TwoImageModel:
     config = Ideogram4_6PipelineConfig()

@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import secrets
 import socket
 import sys
@@ -89,6 +90,32 @@ def read_image(upload: UploadFile) -> Image.Image:
       return oriented.convert("RGB")
   except (OSError, Image.DecompressionBombError) as exc:
     raise ValueError("Could not decode this image. Use a still PNG or JPEG.") from exc
+
+
+def heif_to_png(data: bytes) -> bytes:
+  from pillow_heif import open_heif
+
+  try:
+    photo = open_heif(data)
+    width, height = photo.size
+    if len(photo) != 1 or photo.mimetype not in {"image/heic", "image/heif"}:
+      raise ValueError("Choose one still HEIC or HEIF photo.")
+    if width * height > 100_000_000:
+      raise ValueError(
+        "This image is over 100 megapixels. Export a smaller copy first."
+      )
+    scale = min(1, 4096 / max(width, height), math.sqrt(MAX_PIXELS / (width * height)))
+    image = photo.to_pillow()
+    image.thumbnail(
+      (max(1, int(width * scale)), max(1, int(height * scale))),
+      Image.Resampling.LANCZOS,
+    )
+    image.info.clear()  # Do not copy camera metadata into the browser's working PNG.
+    encoded = io.BytesIO()
+    image.save(encoded, "PNG")
+    return encoded.getvalue()
+  except (OSError, EOFError, RuntimeError, SyntaxError) as exc:
+    raise ValueError("Could not decode this HEIC/HEIF photo.") from exc
 
 
 def image_url(image: Image.Image, fmt: str) -> str:
@@ -366,13 +393,21 @@ def create_app(
     if not length.isascii() or not length.isdecimal() or len(length) > 12:
       return error("A Content-Length is required.", 411)
     declared = int(length)
-    if declared > MAX_REQUEST:
+    converting = request.url.path == "/api/convert-heif"
+    limit = MAX_UPLOAD if converting else MAX_REQUEST
+    if declared > limit:
       return error("Multipart request is too large.", 413)
     if not busy.acquire(blocking=False):
       return error("The Spark is processing another edit. Try again shortly.", 409)
     handed_off = False
     try:
-      response = await start_edit(request, declared)
+      upload_request = bounded_upload(request, declared, limit)
+      if converting:
+        with anyio.fail_after(UPLOAD_TIMEOUT):
+          data = await upload_request.body()
+        png = await anyio.to_thread.run_sync(heif_to_png, data)
+        return Response(png, media_type="image/png", headers=HEADERS)
+      response = await start_edit(upload_request)
       handed_off = True
       return response
     except HTTPException as exc:
@@ -387,7 +422,7 @@ def create_app(
       if not handed_off:
         busy.release()
 
-  async def start_edit(request: Request, declared: int) -> EditStream:
+  def bounded_upload(request: Request, declared: int, limit: int) -> Request:
     received = 0
 
     async def bounded_receive() -> Message:
@@ -395,7 +430,7 @@ def create_app(
       message = await request.receive()
       if message["type"] == "http.request":
         received += len(message.get("body", b""))
-        if received > MAX_REQUEST:
+        if received > limit:
           raise HTTPException(413, "Multipart request is too large.")
         if received > declared or (
           not message.get("more_body") and received != declared
@@ -403,7 +438,9 @@ def create_app(
           raise HTTPException(400, "Upload does not match Content-Length.")
       return message
 
-    upload_request = Request(request.scope, bounded_receive)
+    return Request(request.scope, bounded_receive)
+
+  async def start_edit(upload_request: Request) -> EditStream:
     try:
       with anyio.fail_after(UPLOAD_TIMEOUT):
         form = await upload_request.form(max_files=2, max_fields=3, max_part_size=16384)
@@ -563,6 +600,7 @@ def create_app(
       Route("/", index),
       Route("/api/health", health),
       Route("/api/edit", edit, methods=["POST"]),
+      Route("/api/convert-heif", edit, methods=["POST"]),
     ],
   )
 

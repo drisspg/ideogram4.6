@@ -22,7 +22,7 @@ run the Python command directly.
 
 The personal editor requires Python 3.11 or newer, keeps one pipeline resident,
 and processes one edit at a time.
-Upload a still PNG or JPEG as **Image 1**, describe the change, and click **Edit from Original**.
+Upload a still PNG, JPEG, HEIC, or HEIF photo as **Image 1**, describe the change, and click **Edit from Original**.
 Optionally add **Image 2** as a reference and refer to each image by number, e.g.
 “Give the jacket in image 1 the fabric from image 2.” Image 1 determines the output size.
 The output pane shows actual denoising previews every three steps. **Download PNG**
@@ -33,6 +33,7 @@ label and the generate button name the source for your next edit.
 This history stays in the current tab. Click **Compare** to see a version beside
 the source used for that step. **1:1 pixels** shows native resolution; drag either image to pan
 both together, or press **Fit** to see the whole image again.
+HEIC/HEIF photos up to 24 MiB are converted to an editing-size PNG on your Spark, including in browsers without HEIC support. The original file is unchanged.
 The browser fits oversized still PNGs and JPEGs (up to 100 megapixels) to the upload
 limits before sending them. It shows the editing dimensions under **Source**;
 only the copy is resized, and the output uses that copy's dimensions.

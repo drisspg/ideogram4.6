@@ -31,11 +31,11 @@ summary { font-size:13px; color:var(--muted); font-weight:650 } details { margin
 <div class="layout">
 <form id="controls" class="panel" autocomplete="off">
 <h2>Edit settings</h2>
-<span id="image1Label" class="field-title">Image 1 · Image to edit</span><input id="file" type="file" accept="image/png,image/jpeg" hidden><button id="pick" class="picker" type="button" aria-labelledby="image1Label pick" aria-describedby="imageHint">＋ Choose or drop an image</button>
+<span id="image1Label" class="field-title">Image 1 · Image to edit</span><input id="file" type="file" accept="image/png,image/jpeg,image/heic,image/heif,.heic,.heif" hidden><button id="pick" class="picker" type="button" aria-labelledby="image1Label pick" aria-describedby="imageHint">＋ Choose or drop an image</button>
 <div class="input-tools" id="primaryTools" hidden><span class="meta" id="baseLabel"></span><button class="button" id="clearSource" type="button">Clear Image 1</button></div>
-<span id="image2Label" class="field-title">Image 2 · Optional reference</span><input id="referenceFile" type="file" accept="image/png,image/jpeg" hidden><button id="pickReference" class="picker" type="button" aria-labelledby="image2Label pickReference" aria-describedby="imageHint referenceHint">＋ Choose or drop a reference</button><p class="hint" id="referenceHint">Image 1 sets the output size. Refer to the inputs as “Image 1” and “Image 2” in your instruction.</p>
+<span id="image2Label" class="field-title">Image 2 · Optional reference</span><input id="referenceFile" type="file" accept="image/png,image/jpeg,image/heic,image/heif,.heic,.heif" hidden><button id="pickReference" class="picker" type="button" aria-labelledby="image2Label pickReference" aria-describedby="imageHint referenceHint">＋ Choose or drop a reference</button><p class="hint" id="referenceHint">Image 1 sets the output size. Refer to the inputs as “Image 1” and “Image 2” in your instruction.</p>
 <div class="input-tools" id="referenceTools" hidden><img id="referencePreview" alt=""><span class="meta" id="referenceMeta"></span><button class="button" id="clearReference" type="button">Clear Image 2</button></div>
-<p class="hint" id="imageHint">Paste a copied image with ⌘V or Ctrl+V, then choose Image 1 or Image 2. Still PNG or JPEG · Oversized images are resized in your browser before upload. Your original is unchanged. Transparent pixels are composited on white.</p>
+<p class="hint" id="imageHint">Paste a copied image with ⌘V or Ctrl+V, then choose Image 1 or Image 2. Still PNG, JPEG, or Apple HEIC/HEIF · Apple photos (up to 24 MiB) are converted to PNG on your Spark. Oversized images are resized for editing. Your original is unchanged. Transparent pixels are composited on white.</p>
 <label for="prompt">Edit instruction</label><textarea id="prompt" placeholder="Turn the afternoon light into a warm sunset…" aria-describedby="promptHint" required></textarea><p class="hint" id="promptHint">Up to 4,096 characters.</p>
 <details id="promptGuide"><summary>Prompt guide · how to refer to your images</summary>
 <p><strong>Image 1 is the photo you’re editing.</strong> Image 2 is an optional reference. Name what to take from Image 2, where it belongs in Image 1, and what to leave alone. Use left and right as you see them on screen.</p>
@@ -318,8 +318,18 @@ function rememberImage(file, img, label, meta, width, height) {
 function checkInputPixels(width, height) {
   if (width * height > 100_000_000) throw Error('This image is over 100 megapixels. Export a smaller copy first.');
 }
+function isHeif(file) {
+  return ['image/heic','image/heif'].includes(file.type) || /\.hei[cf]$/i.test(file.name);
+}
 async function prepareImage(file, label) {
-  if (!['image/png','image/jpeg'].includes(file.type)) throw Error('Choose a PNG or JPEG image.');
+  if (isHeif(file)) {
+    if (file.size > maxUploadBytes) throw Error('Choose a HEIC/HEIF photo no larger than 24 MiB.');
+    message('Converting Apple photo to PNG on your Spark…');
+    const res = await fetch('/api/convert-heif', {...requestOptions, method:'POST', headers:{'X-Editor-Request':'1'}, body:file});
+    if (!res.ok) throw Error((await res.json().catch(() => ({}))).detail || 'Could not convert this HEIC/HEIF photo.');
+    file = new File([await res.blob()], file.name.replace(/\.hei[cf]$/i, '') + '.png', {type:'image/png'});
+  }
+  if (!['image/png','image/jpeg'].includes(file.type)) throw Error('Choose a still PNG, JPEG, HEIC, or HEIF image.');
   const header = new DataView(await file.slice(0, 24).arrayBuffer());
   if (file.type === 'image/png') {
     if (header.byteLength !== 24 || header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a || header.getUint32(12) !== 0x49484452) {
@@ -376,7 +386,7 @@ document.addEventListener('paste', e => {
   if (isBusy() || viewer.open || pasteTarget.open || !e.clipboardData) return;
   const data = e.clipboardData;
   const files = (data.files.length ? [...data.files] : Array.from(data.items || [], item => item.getAsFile()))
-    .filter(file => file?.type.startsWith('image/'));
+    .filter(file => file && (file.type.startsWith('image/') || isHeif(file)));
   if (!files.length) return; // Leave ordinary text paste to the browser.
   e.preventDefault();
   if (files.length !== 1) { message('Paste one image at a time.', true); return; }
