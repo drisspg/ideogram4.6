@@ -8,6 +8,8 @@ import torch
 import triton
 import triton.language as tl
 
+from ideogram4.modeling_ideogram4_6 import _tensor_has_names
+
 ATEN_TORCH_VERSION = "2.12.0+cu130"
 ATEN_BUILD = "7661cd9c6b841b62b7f411aa52ec51f05457263b"
 ATEN_CUDA_VERSION = "13.0"
@@ -101,7 +103,7 @@ def maybe_aten_gated_residual(
     or t.layout != torch.strided
     or t.is_nested
     or t.is_neg()
-    or t.has_names()
+    or _tensor_has_names(t)
     for t in (residual, gate, branch, weight)
   ):
     return None

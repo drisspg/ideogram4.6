@@ -20,6 +20,7 @@ from ideogram4.modeling_ideogram4_6 import (
   _NATIVE_ATTENTION_FORWARD,
   _NATIVE_RMS_NORM_FORWARD,
   _apply_rotary_pos_emb,
+  _tensor_has_names,
   Ideogram4_6Attention,
   Ideogram4_6RMSNorm,
 )
@@ -157,7 +158,7 @@ def _regular_bf16(t: Tensor, device: torch.device) -> bool:
     and t.device == device
     and t.dtype == torch.bfloat16
     and t.layout == torch.strided
-    and not (t.is_nested or t.is_neg() or t.is_conj() or t.has_names())
+    and not (t.is_nested or t.is_neg() or t.is_conj() or _tensor_has_names(t))
     and t.data_ptr() % _ALIGNMENT == 0
   )
 

@@ -90,6 +90,11 @@ def _gated_residual(
   return residual + gate * normalized
 
 
+def _tensor_has_names(t: torch.Tensor) -> bool:
+  # Named tensors and their introspection API were removed in the Spark nightly.
+  return hasattr(torch.Tensor, "has_names") and t.has_names()
+
+
 def _supports_denoiser_fusion(x: torch.Tensor) -> bool:
   # In particular, CPU Inductor does not preserve these eager BF16 boundaries.
   return x.is_cuda and torch.version.cuda is not None
@@ -341,7 +346,7 @@ class Ideogram4_6TransformerBlock(nn.Module):
       and (
         torch.compiler.is_compiling()
         or not any(
-          isinstance(t, torch.Tensor) and t.has_names()
+          isinstance(t, torch.Tensor) and _tensor_has_names(t)
           for t in (residual, gate, normalized)
         )
       )
