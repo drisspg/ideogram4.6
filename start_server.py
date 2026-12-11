@@ -17,7 +17,11 @@
 # ///
 """Start the DGX Spark FP8 editor on the pinned Linux AArch64 FlexGEMM nightly."""
 
-from ideogram4.editor import main
+import os
 
 if __name__ == "__main__":
+  # bitsandbytes 0.49.2 ships a CUDA 13.0 binary, not a 13.2 binary.
+  os.environ.setdefault("BNB_CUDA_VERSION", "130")
+  from ideogram4.editor import main
+
   main()
