@@ -92,20 +92,27 @@ def read_image(upload: UploadFile) -> Image.Image:
     raise ValueError("Could not decode this image. Use a still PNG or JPEG.") from exc
 
 
-def heif_to_png(data: bytes) -> bytes:
-  from pillow_heif import open_heif
+def photo_to_png(data: bytes) -> bytes:
+  from pillow_heif import HeifImageFile
 
   try:
-    photo = open_heif(data)
-    width, height = photo.size
-    if len(photo) != 1 or photo.mimetype not in {"image/heic", "image/heif"}:
-      raise ValueError("Choose one still HEIC or HEIF photo.")
-    if width * height > 100_000_000:
-      raise ValueError(
-        "This image is over 100 megapixels. Export a smaller copy first."
+    stream = io.BytesIO(data)
+    with (
+      Image.open(stream, formats=("TIFF",))
+      if data.startswith((b"II*\0", b"MM\0*"))
+      else HeifImageFile(stream)
+    ) as photo:
+      if photo.n_frames != 1:
+        raise ValueError("Choose a single still photo.")
+      if photo.width * photo.height > 100_000_000:
+        raise ValueError(
+          "This image is over 100 megapixels. Export a smaller copy first."
+        )
+      image = ImageOps.exif_transpose(photo).convert(
+        "RGBA" if "A" in photo.getbands() else "RGB"
       )
+    width, height = image.size
     scale = min(1, 4096 / max(width, height), math.sqrt(MAX_PIXELS / (width * height)))
-    image = photo.to_pillow()
     image.thumbnail(
       (max(1, int(width * scale)), max(1, int(height * scale))),
       Image.Resampling.LANCZOS,
@@ -114,8 +121,14 @@ def heif_to_png(data: bytes) -> bytes:
     encoded = io.BytesIO()
     image.save(encoded, "PNG")
     return encoded.getvalue()
-  except (OSError, EOFError, RuntimeError, SyntaxError) as exc:
-    raise ValueError("Could not decode this HEIC/HEIF photo.") from exc
+  except (
+    OSError,
+    EOFError,
+    RuntimeError,
+    SyntaxError,
+    Image.DecompressionBombError,
+  ) as exc:
+    raise ValueError("Could not decode this still photo.") from exc
 
 
 def image_url(image: Image.Image, fmt: str) -> str:
@@ -393,7 +406,7 @@ def create_app(
     if not length.isascii() or not length.isdecimal() or len(length) > 12:
       return error("A Content-Length is required.", 411)
     declared = int(length)
-    converting = request.url.path == "/api/convert-heif"
+    converting = request.url.path in {"/api/convert-heif", "/api/convert-photo"}
     limit = MAX_UPLOAD if converting else MAX_REQUEST
     if declared > limit:
       return error("Multipart request is too large.", 413)
@@ -405,7 +418,7 @@ def create_app(
       if converting:
         with anyio.fail_after(UPLOAD_TIMEOUT):
           data = await upload_request.body()
-        png = await anyio.to_thread.run_sync(heif_to_png, data)
+        png = await anyio.to_thread.run_sync(photo_to_png, data)
         return Response(png, media_type="image/png", headers=HEADERS)
       response = await start_edit(upload_request)
       handed_off = True
@@ -601,6 +614,7 @@ def create_app(
       Route("/api/health", health),
       Route("/api/edit", edit, methods=["POST"]),
       Route("/api/convert-heif", edit, methods=["POST"]),
+      Route("/api/convert-photo", edit, methods=["POST"]),
     ],
   )
 

@@ -39,8 +39,11 @@ summary { font-size:13px; color:var(--muted); font-weight:650 } details { margin
 <label for="prompt">Edit instruction</label><textarea id="prompt" placeholder="Turn the afternoon light into a warm sunset…" aria-describedby="promptHint" required></textarea><p class="hint" id="promptHint">Up to 4,096 characters.</p>
 <details id="promptGuide"><summary>Prompt guide · how to refer to your images</summary>
 <p><strong>Image 1 is the photo you’re editing.</strong> Image 2 is an optional reference. Name what to take from Image 2, where it belongs in Image 1, and what to leave alone. Use left and right as you see them on screen.</p>
-<p><strong>Transfer a dress:</strong> “In Image 1, dress the woman on the right in the dress from Image 2. Keep her face and pose, the person on the left, and the background unchanged.”</p>
-<p><strong>Match two outfits:</strong> “In Image 1, give the person on the left the outfit worn by the person on the left in Image 2. Give the person on the right the outfit worn by the person on the right in Image 2. Keep both people’s faces and poses from Image 1.”</p>
+<p><strong>From <a href="https://github.com/ideogram-oss/ideogram4.6/blob/8d4685de27e2ba222dee8c757842c923f4cbb67d/docs/prompting.md#prompting-with-reference-images" target="_blank" rel="noopener noreferrer">Ideogram’s official prompting guide</a>:</strong></p>
+<ul><li>One image: “make it winter”</li><li>Two images: “put the dog from image 1 on the sofa from image 2”</li></ul>
+<p>Describe the edit rather than the whole scene. Name the source image for each borrowed detail. For lettering, put the exact new text in double quotes.</p>
+<p><strong>Adapted example · transfer a dress:</strong> “In Image 1, dress the woman on the right in the dress from Image 2. Keep her face and pose, the person on the left, and the background unchanged.”</p>
+<p><strong>Adapted example · match two outfits:</strong> “In Image 1, give the person on the left the outfit worn by the person on the left in Image 2. Give the person on the right the outfit worn by the person on the right in Image 2. Keep both people’s faces and poses from Image 1.”</p>
 <p><strong>With just Image 1:</strong> Try changing a color, adding or removing an object, or adjusting the light. For example: “Turn the blue jacket in Image 1 forest green. Keep the denim texture and the lettering.”</p>
 <p>If the model mixes up two changes, try one at a time. Each result becomes Image 1. Select an earlier image in the edit tree to try a different branch.</p>
 </details>
@@ -318,17 +321,25 @@ function rememberImage(file, img, label, meta, width, height) {
 function checkInputPixels(width, height) {
   if (width * height > 100_000_000) throw Error('This image is over 100 megapixels. Export a smaller copy first.');
 }
-function isHeif(file) {
-  return ['image/heic','image/heif'].includes(file.type) || /\.hei[cf]$/i.test(file.name);
+async function photoType(file) {
+  // Clipboard files can be anonymous or labelled application/octet-stream.
+  const bytes = new Uint8Array(await file.slice(0, 128).arrayBuffer());
+  const tag = (start, end) => String.fromCharCode(...bytes.subarray(start, end));
+  if (tag(0, 4) === '\x89PNG') return 'image/png';
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg';
+  if (['II*\0','MM\0*'].includes(tag(0, 4))) return 'image/tiff';
+  if (tag(4, 8) === 'ftyp' && /heic|heix|hevc|hevx|mif1/.test(tag(8, 128))) return 'image/heif';
+  return file.type;
 }
 async function prepareImage(file, label) {
-  if (isHeif(file)) {
-    if (file.size > maxUploadBytes) throw Error('Choose a HEIC/HEIF photo no larger than 24 MiB.');
-    message('Converting Apple photo to PNG on your Spark…');
-    const res = await fetch('/api/convert-heif', {...requestOptions, method:'POST', headers:{'X-Editor-Request':'1'}, body:file});
-    if (!res.ok) throw Error((await res.json().catch(() => ({}))).detail || 'Could not convert this HEIC/HEIF photo.');
-    file = new File([await res.blob()], file.name.replace(/\.hei[cf]$/i, '') + '.png', {type:'image/png'});
-  }
+  const type = await photoType(file);
+  if (['image/heif','image/heic','image/tiff'].includes(type)) {
+    if (file.size > maxUploadBytes) throw Error('Choose a photo no larger than 24 MiB for conversion.');
+    message('Converting photo to PNG on your Spark…');
+    const res = await fetch('/api/convert-photo', {...requestOptions, method:'POST', headers:{'X-Editor-Request':'1'}, body:file});
+    if (!res.ok) throw Error((await res.json().catch(() => ({}))).detail || 'Could not convert this photo. Relaunch the updated server if needed.');
+    file = new File([await res.blob()], (file.name.replace(/\.(hei[cf]|tiff?)$/i, '') || 'clipboard') + '.png', {type:'image/png'});
+  } else if (type !== file.type) file = new File([file], file.name || 'clipboard', {type});
   if (!['image/png','image/jpeg'].includes(file.type)) throw Error('Choose a still PNG, JPEG, HEIC, or HEIF image.');
   const header = new DataView(await file.slice(0, 24).arrayBuffer());
   if (file.type === 'image/png') {
@@ -386,8 +397,11 @@ document.addEventListener('paste', e => {
   if (isBusy() || viewer.open || pasteTarget.open || !e.clipboardData) return;
   const data = e.clipboardData;
   const files = (data.files.length ? [...data.files] : Array.from(data.items || [], item => item.getAsFile()))
-    .filter(file => file && (file.type.startsWith('image/') || isHeif(file)));
-  if (!files.length) return; // Leave ordinary text paste to the browser.
+    .filter(Boolean);
+  if (!files.length) {
+    if (!e.target.closest?.('textarea,input,[contenteditable=true]')) message('No image data in this paste. Copy the photo itself, or drop the file here.');
+    return; // Leave ordinary text paste to the browser; never fetch pasted links.
+  }
   e.preventDefault();
   if (files.length !== 1) { message('Paste one image at a time.', true); return; }
   const [file] = files;

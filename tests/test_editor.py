@@ -81,6 +81,12 @@ def test_convert_phone_photo_to_editable_png():
       assert im.format == "PNG" and im.size == (320, 256)
       assert im.convert("RGB").getpixel((10, 10))[0] > 245
     assert client.post("/api/convert-heif", content=b"not HEIF").status_code == 400
+    clipboard = io.BytesIO()
+    Image.new("RGB", (320, 256), "green").save(clipboard, "TIFF")
+    response = client.post("/api/convert-photo", content=clipboard.getvalue())
+    assert response.status_code == 200
+    with Image.open(io.BytesIO(response.content)) as image:
+      assert image.format == "PNG" and image.getpixel((10, 10))[:3] == (0, 128, 0)
 
 
 def test_two_images_are_ordered_and_primary_controls_output():
