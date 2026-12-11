@@ -238,9 +238,19 @@ def test_fp8_fusion_flags_only_activate_requested_regions_on_fp8_loads(
     assert service.rendered_fusions == [both, both, set(), set(), both]
 
 
+@pytest.mark.parametrize("nightly", [False, True], ids=["stable", "nightly"])
 @pytest.mark.parametrize("opt_out", [False, True])
-def test_editor_defaults_and_opt_out_on_supported_spark(service, monkeypatch, opt_out):
-  monkeypatch.setattr("ideogram4.aten_residual.is_pinned_aten_build", lambda: True)
+def test_editor_defaults_and_opt_out_on_supported_spark(
+  service, monkeypatch, opt_out, nightly
+):
+  monkeypatch.setattr(
+    "ideogram4.aten_residual.is_pinned_aten_build", lambda: not nightly
+  )
+  if nightly:
+    monkeypatch.setattr(
+      torch.version, "git_version", "bb6a67499572a6101c53a0e26cb0f0df45793794"
+    )
+    monkeypatch.setattr(torch.version, "cuda", "13.2")
   configs = []
 
   def record_config(cls, *, config, **kwargs):
@@ -268,7 +278,14 @@ def test_editor_defaults_and_opt_out_on_supported_spark(service, monkeypatch, op
   assert service.rendered_fusions == [
     set()
     if opt_out
-    else {"residual-aten", "qk", "text", "vae", "swiglu-pack", "norm-pack"}
+    else {
+      "residual" if nightly else "residual-aten",
+      "qk",
+      "text",
+      "vae",
+      "swiglu-pack",
+      "norm-pack",
+    }
   ]
 
 

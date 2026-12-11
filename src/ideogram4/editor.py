@@ -36,6 +36,7 @@ from starlette.routing import Route
 from starlette.types import Message, Receive, Scope, Send
 
 from ideogram4.checkpoint_fp8 import (
+  FLEX_TORCH_REVISION,
   enable_checkpoint_fp8_compute,
   resolve_fp8_backend,
 )
@@ -561,19 +562,21 @@ def create_app(
   )
 
 
-DEFAULT_FP8_FUSIONS = frozenset(
-  {"residual-aten", "qk", "text", "vae", "swiglu-pack", "norm-pack"}
-)
+_COMMON_FP8_FUSIONS = frozenset({"qk", "text", "vae", "swiglu-pack", "norm-pack"})
 
 
 def default_fp8_fusions() -> frozenset[str]:
   if torch.cuda.is_available():
+    nightly = (
+      torch.version.git_version == FLEX_TORCH_REVISION and torch.version.cuda == "13.2"
+    )
+    regions = _COMMON_FP8_FUSIONS | {"residual" if nightly else "residual-aten"}
     try:
-      require_spark_fusions(DEFAULT_FP8_FUSIONS, torch.device("cuda"))
+      require_spark_fusions(regions, torch.device("cuda"))
     except ValueError as exc:
       logger.info("Automatic Spark fusion preset inactive: %s", str(exc))
     else:
-      return DEFAULT_FP8_FUSIONS
+      return regions
   return frozenset()
 
 

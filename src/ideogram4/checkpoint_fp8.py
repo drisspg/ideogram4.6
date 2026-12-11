@@ -72,6 +72,7 @@ def pack_rows(rows: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
   return pack_rows_eager(rows)
 
 
+FLEX_TORCH_REVISION = "bb6a67499572a6101c53a0e26cb0f0df45793794"
 QUACK_REVISION = "8bfb6922996e72e2898f575b96d7fb19f46fb8d9"
 QUACK_SHAPES = {(4608, 12288), (12288, 4608), (4608, 13824), (4608, 4608)}
 QUACK_ROWS = (4096, 24576)
@@ -95,7 +96,7 @@ def requested_fp8_backend() -> str:
 def _has_flex_build() -> bool:
   # The scale expression must see the FP32 accumulator, not the eager FP8 mm result.
   return (
-    torch.version.git_version == "bb6a67499572a6101c53a0e26cb0f0df45793794"
+    torch.version.git_version == FLEX_TORCH_REVISION
     and find_spec("cutlass") is not None
     and find_spec("tvm_ffi") is not None
     and find_spec("torch._higher_order_ops.flex_gemm") is not None
