@@ -252,7 +252,6 @@ def _try_launch_qk(
       return None
 
     _launchable_shapes[key] = True
-    logger.info("WarpDrive Q/K active on %s for %d tokens", *key)
     return candidate
 
 
