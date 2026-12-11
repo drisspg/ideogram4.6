@@ -17,13 +17,22 @@
 # ///
 """Start the DGX Spark FP8 editor on the pinned Linux AArch64 FlexGEMM nightly."""
 
+import logging
 import os
 from time import perf_counter
 
 if __name__ == "__main__":
   started = perf_counter()
   # bitsandbytes 0.49.2 ships a CUDA 13.0 binary, not a 13.2 binary.
-  os.environ.setdefault("BNB_CUDA_VERSION", "130")
+  if os.environ.setdefault("BNB_CUDA_VERSION", "130") == "130":
+    logging.getLogger("bitsandbytes.cextension").addFilter(
+      lambda record: not (
+        record.levelno == logging.WARNING
+        and record.getMessage().startswith(
+          "WARNING: BNB_CUDA_VERSION=130 environment variable detected; loading libbitsandbytes_cuda130.so.\n"
+        )
+      )
+    )
   # Keep the pinned Triton 3.9 arithmetic when its implicit default changes.
   os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
   from ideogram4.editor import main
