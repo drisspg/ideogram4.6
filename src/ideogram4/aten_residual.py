@@ -1,4 +1,4 @@
-"""Fuse weighted ATen RMSNorm and the BF16 gated residual on stable SM121.
+"""Fuse weighted ATen RMSNorm and the BF16 gated residual on stable SM90+.
 
 The reduction and rounding match the pinned ATen CUDA path, not the RMSNorm
 implementation in arbitrary PyTorch builds. Keep this module opt-in and lazy.
@@ -8,6 +8,7 @@ import torch
 import triton
 import triton.language as tl
 
+from ideogram4.cuda_support import FP8_CAPABILITY
 from ideogram4.modeling_ideogram4_6 import _tensor_has_names
 
 ATEN_TORCH_VERSION = "2.12.0+cu130"
@@ -124,7 +125,7 @@ def maybe_aten_gated_residual(
     # Preserve ATen's vector-of-four BF16 path for the weighted RMSNorm.
     or branch.data_ptr() % 8
     or weight.data_ptr() % 8
-    or torch.cuda.get_device_capability(branch.device) != (12, 1)
+    or torch.cuda.get_device_capability(branch.device) < FP8_CAPABILITY
   ):
     return None
   token_stride = gate.stride(1) if gate.size(1) != 1 else 0

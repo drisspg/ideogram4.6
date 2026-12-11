@@ -35,7 +35,7 @@ def test_aten_residual_rejects_both_region_names():
     require_spark_fusions({"residual", "residual-aten"}, torch.device("cpu"))
 
 
-def test_aten_residual_requires_exact_build_and_sm121(stable_torch, monkeypatch):
+def test_aten_residual_requires_exact_build_and_sm90(stable_torch, monkeypatch):
   device = torch.device("cuda")
   require_spark_fusions({"residual-aten"}, device)
   with monkeypatch.context() as other:
@@ -43,8 +43,8 @@ def test_aten_residual_requires_exact_build_and_sm121(stable_torch, monkeypatch)
     require_spark_fusions({"residual"}, device)
     with pytest.raises(ValueError, match=stable_torch.ATEN_BUILD):
       require_spark_fusions({"residual-aten"}, device)
-  monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (12, 0))
-  with pytest.raises(ValueError, match="SM121"):
+  monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (8, 9))
+  with pytest.raises(ValueError, match="SM90"):
     require_spark_fusions({"residual-aten"}, device)
 
 
@@ -308,7 +308,8 @@ def test_direct_aten_residual_opt_in_needs_no_triton_on_cpu(monkeypatch):
   )
 
 
-def test_aten_residual_compiles_offline_for_sm121(tmp_path, monkeypatch):
+@pytest.mark.parametrize("arch", [90, 100, 121])
+def test_aten_residual_compiles_offline(tmp_path, monkeypatch, arch):
   triton = pytest.importorskip("triton")
   from triton.backends.compiler import GPUTarget
   from triton.compiler import ASTSource
@@ -335,7 +336,7 @@ def test_aten_residual_compiles_offline_for_sm121(tmp_path, monkeypatch):
   )
   compiled = triton.compile(
     source,
-    target=GPUTarget("cuda", 121, 32),
+    target=GPUTarget("cuda", arch, 32),
     options={"num_warps": 4, "enable_fp_fusion": False},
   )
   assert compiled.asm["cubin"]
@@ -343,7 +344,7 @@ def test_aten_residual_compiles_offline_for_sm121(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(
   os.environ.get("IDEOGRAM_TEST_ATEN_RESIDUAL_GPU") != "1",
-  reason="requires reserved SM121 with pinned stable torch",
+  reason="requires a reserved SM90+ GPU with pinned stable torch",
 )
 @pytest.mark.parametrize("gate_rows", [1, 63], ids=["broadcast", "tokenwise"])
 @torch.inference_mode()

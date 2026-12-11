@@ -366,7 +366,8 @@ class EditorModels:
     )
     try:
       checkpoint.download()
-    except OSError as exc:  # Hub HTTP, gating, offline, and disk errors are all OSErrors.
+    # Hub HTTP, gating, offline, and disk errors are all OSErrors.
+    except OSError as exc:
       logger.warning(
         "Could not download %s: %s. %s", checkpoint.repo, exc, checkpoint.setup_steps
       )
@@ -413,7 +414,7 @@ class EditorModels:
     logger.info("Model ready: %s in %.2f s", precision, perf_counter() - started)
     if precision == "fp8":
       logger.info(
-        "Backend for eligible FP8 projections: %s; Spark fusions: %s",
+        "Backend for eligible FP8 projections: %s; FP8 fusions: %s",
         resolve_fp8_backend(pipe.device),
         ", ".join(sorted(self.fp8_fusions)) or "none",
       )
@@ -706,15 +707,15 @@ def default_fp8_fusions() -> frozenset[str]:
     try:
       require_spark_fusions(regions, torch.device("cuda"))
     except ValueError as exc:
-      logger.info("Automatic Spark fusion preset inactive: %s", str(exc))
+      logger.info("Automatic FP8 fusion preset inactive: %s", str(exc))
     else:
       if nightly:
         from ideogram4.warpdrive_qk import require_warpdrive_qk
 
         try:
-          require_warpdrive_qk()
+          require_warpdrive_qk(torch.device("cuda"))
         except ValueError as exc:
-          logger.info("Automatic Spark preset using packed Q/K: %s", str(exc))
+          logger.info("Automatic FP8 fusion preset using packed Q/K: %s", str(exc))
         else:
           return regions - {"qk"} | {"qk-warpdrive"}
       return regions
@@ -798,7 +799,7 @@ def serve(
     bool,
     typer.Option(
       "--no-fp8-fusion",
-      help="Disable all Spark FP8 fusions.",
+      help="Disable all FP8 fusions.",
       rich_help_panel="Performance",
     ),
   ] = False,

@@ -107,7 +107,7 @@ def packed_operand(
 
 @pytest.mark.skipif(
   os.environ.get("IDEOGRAM_TEST_NVFP4_FLEX_GPU") != "1",
-  reason="explicit SM121 Dec 9 nightly GPU test only",
+  reason="explicit SM100+ Dec 9 nightly GPU test only",
 )
 @pytest.mark.parametrize(
   "rows,k,n",
@@ -126,7 +126,7 @@ def test_nvfp4_flex_keeps_native_rounding_and_uses_fresh_global_scales(rows, k, 
 
   device = torch.device("cuda", torch.cuda.current_device())
   backend = nvfp4_flex.nvfp4_flex_backend(device)
-  assert backend is not None, "requires a verified FlexGEMM build on SM121"
+  assert backend is not None, "requires a verified FlexGEMM build on SM100+"
   a, sa = packed_operand(rows, k, device)
   w, sw = packed_operand(n, k, device)
   operands = a, w.T, sa, sw

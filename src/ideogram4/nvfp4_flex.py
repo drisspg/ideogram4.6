@@ -1,4 +1,4 @@
-"""Optional SM121 NVFP4 FlexGEMM with the native path's BF16 rounding order."""
+"""Optional SM100+ NVFP4 FlexGEMM with the native path's BF16 rounding order."""
 
 from collections.abc import Callable
 from functools import cache
@@ -8,6 +8,7 @@ import torch
 import torch.nn.functional as F
 
 from ideogram4.checkpoint_fp8 import _has_flex_build
+from ideogram4.cuda_support import BLOCK_SCALED_CAPABILITY, has_capability
 
 NVFP4FlexGemm = Callable[
   [torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
@@ -27,7 +28,7 @@ def supports_nvfp4_flex_shape(rows: int, k: int, n: int) -> bool:
 
 @cache
 def nvfp4_flex_backend(device: torch.device) -> NVFP4FlexGemm | None:
-  """Return the fused projection for the verified nightly on GB10, or None.
+  """Return the fused projection for the verified nightly on SM100+, or None.
 
   The caller supplies row-major packed A and transposed packed B, their native
   swizzled E4M3 block scales, and two FP32 scalar tensors. The returned BF16
@@ -38,7 +39,7 @@ def nvfp4_flex_backend(device: torch.device) -> NVFP4FlexGemm | None:
     or not _has_flex_build()
     or find_spec("torch._higher_order_ops.inline_asm_elementwise") is None
     or not torch.cuda.is_available()
-    or torch.cuda.get_device_capability(device) != (12, 1)
+    or not has_capability(device, BLOCK_SCALED_CAPABILITY)
   ):
     return None
 

@@ -13,6 +13,8 @@ from einops import rearrange
 from torch import Tensor, nn
 from torch.utils._triton import has_triton_package
 
+from ideogram4.cuda_support import FP8_CAPABILITY, has_capability
+
 
 @dataclass
 class AutoEncoderParams:
@@ -335,12 +337,7 @@ class AutoEncoder(nn.Module):
 
 
 def _supports_compiled_swish(device: torch.device) -> bool:
-  return (
-    device.type == "cuda"
-    and torch.version.cuda is not None
-    and has_triton_package()
-    and torch.cuda.get_device_capability(device) == (12, 1)
-  )
+  return has_triton_package() and has_capability(device, FP8_CAPABILITY)
 
 
 def compiled_vae_swish_backend() -> Literal["inductor", "triton"] | None:
@@ -357,7 +354,7 @@ def compiled_vae_swish_backend() -> Literal["inductor", "triton"] | None:
 def enable_compiled_vae_swish(model: nn.Module) -> int:
   """Opt a loaded VAE into compiled BF16 swish; return the enabled module count.
 
-  Only contiguous BF16 activations in no-grad mode on SM121 use the fast path.
+  Only contiguous BF16 activations in no-grad mode on SM90+ use the fast path.
   Prefer strict Inductor pointwise math when available.
   """
   blocks = [module for module in model.modules() if isinstance(module, _WithSwish)]

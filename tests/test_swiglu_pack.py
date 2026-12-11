@@ -10,13 +10,10 @@ from ideogram4.quantized_loading import Fp8Linear
 
 
 @pytest.fixture
-def sm121() -> torch.device:
+def fp8_gpu() -> torch.device:
   if os.environ.get("IDEOGRAM_TEST_SWIGLU_PACK_GPU") != "1":
     pytest.skip("explicit GPU test only (IDEOGRAM_TEST_SWIGLU_PACK_GPU=1)")
-  assert torch.version.cuda is not None and torch.cuda.get_device_capability() == (
-    12,
-    1,
-  )
+  assert torch.version.cuda is not None and torch.cuda.get_device_capability() >= (9, 0)
   pytest.importorskip("triton")
   return torch.device("cuda")
 
@@ -45,21 +42,21 @@ def test_packed_projection_preserves_logical_shape_and_bias(
   assert down.forward_swiglu(x, x) is None
 
 
-def test_empty_swiglu_pack(sm121: torch.device) -> None:
+def test_empty_swiglu_pack(fp8_gpu: torch.device) -> None:
   from ideogram4.rowwise_fp8 import pack_rows
 
-  x = torch.empty((0, 12288), device=sm121, dtype=torch.bfloat16)
+  x = torch.empty((0, 12288), device=fp8_gpu, dtype=torch.bfloat16)
   q, scale = pack_rows(x, swiglu_up=x)
   assert q.shape == x.shape and q.dtype == torch.float8_e4m3fn
   assert scale.shape == (0, 1) and scale.dtype == torch.float32
 
 
-def test_swiglu_pack_matches_eager_bf16_order(sm121: torch.device) -> None:
+def test_swiglu_pack_matches_eager_bf16_order(fp8_gpu: torch.device) -> None:
   from ideogram4.rowwise_fp8 import pack_rows
 
-  generator = torch.Generator(device=sm121).manual_seed(65)
-  gate = torch.randn((19, 12288), device=sm121, generator=generator).bfloat16()
-  up = torch.randn(gate.shape, device=sm121, generator=generator).bfloat16()
+  generator = torch.Generator(device=fp8_gpu).manual_seed(65)
+  gate = torch.randn((19, 12288), device=fp8_gpu, generator=generator).bfloat16()
+  up = torch.randn(gate.shape, device=fp8_gpu, generator=generator).bfloat16()
   gate[:7].zero_()
   up[:7].fill_(1)
   # SiLU(16) rounds to 16. Create FP8 ties and preserve signed zero.
@@ -99,7 +96,7 @@ def test_swiglu_pack_matches_eager_bf16_order(sm121: torch.device) -> None:
 @pytest.mark.parametrize("backend,batch,tokens", [("torch", 2, 19), ("auto", 1, 4097)])
 @torch.inference_mode()
 def test_swiglu_pack_feeds_checkpoint_w2(
-  sm121: torch.device,
+  fp8_gpu: torch.device,
   monkeypatch: pytest.MonkeyPatch,
   backend: str,
   batch: int,
@@ -107,16 +104,16 @@ def test_swiglu_pack_feeds_checkpoint_w2(
 ) -> None:
   monkeypatch.setenv("IDEOGRAM_FP8_BACKEND", backend)
   k, n = 12288, 4608
-  source = Fp8Linear(k, n, bias=True, compute_dtype=torch.bfloat16).to(sm121)
+  source = Fp8Linear(k, n, bias=True, compute_dtype=torch.bfloat16).to(fp8_gpu)
   source.weight.fill_(1)
   source.weight[:, 1::2].fill_(-0.5)
   source.weight_scale.copy_(torch.linspace(0.01, 0.05, n))
   source.bias.copy_(torch.linspace(-1, 1, n))
   down = fp8._CheckpointFP8Linear(source, "w2")
 
-  generator = torch.Generator(device=sm121).manual_seed(67)
-  gate = torch.randn((batch, tokens, k), device=sm121, generator=generator).bfloat16()
-  up = torch.randn(gate.shape, device=sm121, generator=generator).bfloat16()
+  generator = torch.Generator(device=fp8_gpu).manual_seed(67)
+  gate = torch.randn((batch, tokens, k), device=fp8_gpu, generator=generator).bfloat16()
+  up = torch.randn(gate.shape, device=fp8_gpu, generator=generator).bfloat16()
   gate[:, 0].zero_()
   expected = down(F.silu(gate) * up)
   actual = down.forward_swiglu(gate, up)

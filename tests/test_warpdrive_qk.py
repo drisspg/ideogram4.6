@@ -26,9 +26,9 @@ def test_qk_regions_are_mutually_exclusive_even_on_cpu():
     require_spark_fusions({"qk", "qk-warpdrive"}, torch.device("cpu"))
 
 
-def test_warpdrive_requires_spark(monkeypatch):
+def test_warpdrive_requires_fp8_fusion_device(monkeypatch):
   monkeypatch.setitem(sys.modules, "ideogram4._warpdrive_qk_kernel", None)
-  with pytest.raises(ValueError, match="SM121"):
+  with pytest.raises(ValueError, match="SM90"):
     require_spark_fusions({"qk-warpdrive"}, torch.device("cpu"))
 
 
@@ -144,7 +144,7 @@ def spark_on_cpu(monkeypatch, tmp_path):
       locate_file=tmp_path.joinpath,
     ),
   )
-  caches = (policy._package_problem, policy._is_sm121, policy._compiled_qk)
+  caches = (policy._package_problem, policy._supports_device, policy._compiled_qk)
   for cached in caches:
     cached.cache_clear()
 

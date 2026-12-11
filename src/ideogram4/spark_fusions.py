@@ -1,4 +1,4 @@
-"""Shared opt-in activation for the Spark editor and its FP8 fusion benchmark."""
+"""Shared opt-in activation for the editor's FP8 fusions and their benchmark."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from torch.utils import _triton
 
 from ideogram4 import autoencoder, quantized_loading
 from ideogram4.checkpoint_fp8 import _CheckpointFP8Linear, enable_norm_pack
+from ideogram4.cuda_support import FP8_CAPABILITY, has_capability
 from ideogram4.modeling_ideogram4_6 import Ideogram4_6TransformerBlock
 
 if TYPE_CHECKING:
@@ -39,20 +40,15 @@ def require_spark_fusions(regions: Set[str], device: torch.device) -> None:
     raise ValueError("Choose either residual or residual-aten, not both.")
   if _QK_REGIONS <= regions:
     raise ValueError("Choose either qk or qk-warpdrive, not both.")
-  if (
-    device.type != "cuda"
-    or torch.version.cuda is None
-    or torch.cuda.get_device_capability(device) != (12, 1)
-    or not _triton.has_triton_package()
-  ):
-    raise ValueError("Spark FP8 fusions require NVIDIA CUDA SM121 with Triton.")
+  if not has_capability(device, FP8_CAPABILITY) or not _triton.has_triton_package():
+    raise ValueError("FP8 fusions require NVIDIA CUDA SM90+ with Triton.")
   if "qk-warpdrive" in regions:
     from ideogram4.warpdrive_qk import require_warpdrive_qk
 
-    require_warpdrive_qk()
+    require_warpdrive_qk(device)
   if "vae" in regions and autoencoder.compiled_vae_swish_backend() is None:
     raise ValueError(
-      "Spark FP8 VAE fusion requires Inductor with strict_pointwise or PyTorch 2.12.0+cu130."
+      "FP8 VAE fusion requires Inductor with strict_pointwise or PyTorch 2.12.0+cu130."
     )
   if "residual-aten" in regions:
     from ideogram4.aten_residual import (
@@ -64,7 +60,7 @@ def require_spark_fusions(regions: Set[str], device: torch.device) -> None:
 
     if not is_pinned_aten_build():
       raise ValueError(
-        f"Spark FP8 residual-aten requires PyTorch {ATEN_TORCH_VERSION} "
+        f"FP8 residual-aten requires PyTorch {ATEN_TORCH_VERSION} "
         f"(git revision {ATEN_BUILD}, CUDA {ATEN_CUDA_VERSION})."
       )
 

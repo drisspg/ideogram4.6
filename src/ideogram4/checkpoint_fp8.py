@@ -14,6 +14,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from ideogram4.cuda_support import FP8_CAPABILITY, has_capability
 from ideogram4.modeling_ideogram4_6 import (
   Ideogram4_6RMSNorm,
   Ideogram4_6TransformerBlock,
@@ -44,12 +45,7 @@ def pack_rows_eager(rows: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 
 @cache
 def _supports_fused_pack(device: torch.device) -> bool:
-  return (
-    device.type == "cuda"
-    and torch.version.cuda is not None
-    and torch.cuda.get_device_capability(device) == (12, 1)
-    and find_spec("triton") is not None
-  )
+  return has_capability(device, FP8_CAPABILITY) and find_spec("triton") is not None
 
 
 # One CTA holds one row: cover the 12288-wide MLP but not the 53248-wide
@@ -122,12 +118,7 @@ def flex_backend():
 
 def resolve_fp8_backend(device: torch.device) -> str:
   selected = requested_fp8_backend()
-  if (
-    selected == "torch"
-    or device.type != "cuda"
-    or torch.version.cuda is None
-    or torch.cuda.get_device_capability(device) != (12, 1)
-  ):
+  if selected == "torch" or not has_capability(device, FP8_CAPABILITY):
     return "torch"
   if selected == "quack":
     quack_backend(device)
@@ -136,18 +127,13 @@ def resolve_fp8_backend(device: torch.device) -> str:
     return "flex"
   if selected == "flex":
     raise RuntimeError(
-      "Spark FlexGEMM requires the verified PyTorch 2.17.0.dev20261209 nightly, CuTeDSL and TVM FFI"
+      "FP8 FlexGEMM requires the verified PyTorch 2.17.0.dev20261209 nightly, CuTeDSL and TVM FFI"
     )
   return "torch"
 
 
 def supports_quack(device: torch.device, k: int, n: int) -> bool:
-  return (
-    (k, n) in QUACK_SHAPES
-    and device.type == "cuda"
-    and torch.version.cuda is not None
-    and torch.cuda.get_device_capability(device) == (12, 1)
-  )
+  return (k, n) in QUACK_SHAPES and has_capability(device, FP8_CAPABILITY)
 
 
 @cache
@@ -203,11 +189,7 @@ class _CheckpointFP8Linear(nn.Module):
       raise ValueError(
         f"{name}: checkpoint FP8 compute requires BF16 activations and bias"
       )
-    if (
-      device.type != "cuda"
-      or torch.version.cuda is None
-      or torch.cuda.get_device_capability(device) < (9, 0)
-    ):
+    if not has_capability(device, FP8_CAPABILITY):
       raise ValueError(
         f"{name}: row-wise FP8 requires NVIDIA CUDA SM 9.0+; got {device}"
       )

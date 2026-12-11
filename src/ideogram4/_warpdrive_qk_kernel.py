@@ -1,4 +1,4 @@
-"""SM121 Q/K preprocessing with ATen's reduction and BF16 rounding order."""
+"""SM90+ Q/K preprocessing with ATen's reduction and BF16 rounding order."""
 
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -121,8 +121,8 @@ class WeightedQKRope(WarpSpecialized):
     )
 
 
-def compile_qk(*, no_jit_engine: bool = False) -> "_CompiledQK":
-  """Compile the shared TVM-FFI signature for the current CUDA stream."""
+def compile_qk(arch: str, *, no_jit_engine: bool = False) -> "_CompiledQK":
+  """Compile the shared TVM-FFI signature for the current CUDA stream on `arch`."""
   tokens = cute.sym_int()
   qkv = (tokens, 3, _HEADS, _HEAD_DIM)
   weight = (_HEAD_DIM,)
@@ -139,7 +139,7 @@ def compile_qk(*, no_jit_engine: bool = False) -> "_CompiledQK":
   compile_fn = cute.compile[
     (
       cute.EnableTVMFFI,
-      cute.GPUArch("sm_121a"),
+      cute.GPUArch(arch),
       cute.PtxasOptions("--fmad=false"),
       *COMPILE_OPTIONS,
     )

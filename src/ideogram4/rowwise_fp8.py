@@ -1,4 +1,4 @@
-"""Pack contiguous BF16 rows and their FP32 dequantization scales in one SM121 launch."""
+"""Pack contiguous BF16 rows and their FP32 dequantization scales in one SM90+ launch."""
 
 import torch
 import triton

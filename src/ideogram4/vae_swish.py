@@ -1,4 +1,4 @@
-"""Fuse eager BF16 swish on SM121 when Inductor lacks strict pointwise math."""
+"""Fuse eager BF16 swish on SM90+ when Inductor lacks strict pointwise math."""
 
 import torch
 import triton

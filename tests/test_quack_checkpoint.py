@@ -57,7 +57,9 @@ def test_auto_flex_capability_and_stable_fallback(monkeypatch):
   monkeypatch.delenv("IDEOGRAM_FP8_BACKEND")
   monkeypatch.setattr(fp8, "_has_flex_build", lambda: True)
   assert fp8.resolve_fp8_backend(torch.device("cuda")) == "flex"
-  monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (9, 0))
+  monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (10, 0))
+  assert fp8.resolve_fp8_backend(torch.device("cuda")) == "flex"
+  monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (8, 9))
   assert fp8.resolve_fp8_backend(torch.device("cuda")) == "torch"
 
 
@@ -69,7 +71,9 @@ def test_auto_flex_capability_and_stable_fallback(monkeypatch):
     ((4608, 13824), (12, 1), True),
     ((4608, 4608), (12, 1), True),
     ((4096, 4096), (12, 1), False),
-    ((4608, 12288), (9, 0), False),
+    ((4608, 12288), (9, 0), True),
+    ((4608, 12288), (10, 0), True),
+    ((4608, 12288), (8, 9), False),
   ],
 )
 def test_supported_shapes_and_device(monkeypatch, shape, capability, expected):
@@ -150,10 +154,7 @@ def test_dispatch_pack_scales_and_bias(monkeypatch, m, backend, expected_backend
 )
 @torch.inference_mode()
 def test_gpu_production_quack(monkeypatch):
-  assert torch.version.cuda is not None and torch.cuda.get_device_capability() == (
-    12,
-    1,
-  )
+  assert torch.version.cuda is not None and torch.cuda.get_device_capability() >= (9, 0)
   monkeypatch.setenv("IDEOGRAM_FP8_BACKEND", "quack")
   layer = Fp8Linear(4608, 12288, bias=True, compute_dtype=torch.bfloat16).cuda()
   layer.weight.fill_(1)
@@ -172,10 +173,7 @@ def test_gpu_production_quack(monkeypatch):
 )
 @torch.inference_mode()
 def test_gpu_flex_precision_and_fresh_scale_captures(monkeypatch):
-  assert torch.version.cuda is not None and torch.cuda.get_device_capability() == (
-    12,
-    1,
-  )
+  assert torch.version.cuda is not None and torch.cuda.get_device_capability() >= (9, 0)
   monkeypatch.setenv("IDEOGRAM_FP8_BACKEND", "flex")
   monkeypatch.setattr(fp8, "QUACK_SHAPES", {(512, 144)})
   monkeypatch.setattr(fp8, "MIN_QUACK_ROWS", 160)

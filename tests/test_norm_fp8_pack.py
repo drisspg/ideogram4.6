@@ -18,7 +18,8 @@ def test_pack_norm_fp8_falls_back_on_cpu():
   assert maybe_pack_norm_fp8(x, weight, modulation, 1e-5) is None
 
 
-def test_pack_modulated_rows_compiles_offline_for_sm121(tmp_path, monkeypatch):
+@pytest.mark.parametrize("arch", [90, 100, 121])
+def test_pack_modulated_rows_compiles_offline(tmp_path, monkeypatch, arch):
   triton = pytest.importorskip("triton")
   from triton.backends.compiler import GPUTarget
   from triton.compiler import ASTSource
@@ -43,7 +44,7 @@ def test_pack_modulated_rows_compiles_offline_for_sm121(tmp_path, monkeypatch):
     constexprs={"K": 4608, "BLOCK": 8192},
   )
   compiled = triton.compile(
-    source, target=GPUTarget("cuda", 121, 32), options={"enable_fp_fusion": False}
+    source, target=GPUTarget("cuda", arch, 32), options={"enable_fp_fusion": False}
   )
   assert compiled.asm["cubin"]
   ptx = compiled.asm["ptx"]
@@ -52,7 +53,8 @@ def test_pack_modulated_rows_compiles_offline_for_sm121(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(
-  os.environ.get("IDEOGRAM_TEST_NORM_FP8_GPU") != "1", reason="explicit SM121 test only"
+  os.environ.get("IDEOGRAM_TEST_NORM_FP8_GPU") != "1",
+  reason="explicit SM90+ GPU test only",
 )
 @pytest.mark.parametrize(
   ("row_shape", "modulation_rows"),
@@ -63,7 +65,7 @@ def test_pack_modulated_rows_compiles_offline_for_sm121(tmp_path, monkeypatch):
 def test_norm_fp8_matches_eager_pack_and_projection(row_shape, modulation_rows):
   assert torch.version.cuda is not None and torch.cuda.is_available()
   device = torch.device("cuda")
-  assert torch.cuda.get_device_capability(device) == (12, 1)
+  assert torch.cuda.get_device_capability(device) >= (9, 0)
   k, n = 4608, 64
   generator = torch.Generator(device=device).manual_seed(61)
   x = torch.randn((*row_shape, k), device=device, generator=generator).bfloat16()

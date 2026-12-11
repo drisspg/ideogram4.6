@@ -15,6 +15,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from ideogram4.cuda_support import BLOCK_SCALED_CAPABILITY, has_capability
 from ideogram4.modeling_ideogram4_6 import (
   Ideogram4_6Transformer,
   Ideogram4_6TransformerBlock,
@@ -293,13 +294,10 @@ def _native_packer(mode: str) -> _NativePack:
 
 
 def _require_native_device(mode: str, device: torch.device) -> None:
-  if (
-    device.type != "cuda"
-    or torch.version.cuda is None
-    or not torch.cuda.is_available()
-    or torch.cuda.get_device_capability(device) != (12, 1)
+  if not torch.cuda.is_available() or not has_capability(
+    device, BLOCK_SCALED_CAPABILITY
   ):
-    raise ValueError(f"{mode} requires NVIDIA CUDA SM121 on {device}")
+    raise ValueError(f"{mode} requires NVIDIA CUDA SM100+ on {device}")
   if tuple(map(int, torch.version.cuda.split(".")[:2])) < (12, 8):
     raise ValueError(f"{mode} requires CUDA 12.8 or newer for block-scaled GEMM")
 
@@ -316,7 +314,7 @@ def _optional_nvfp4_gemm(mode: str, device: torch.device):
 
   gemm = nvfp4_flex_backend(device)
   if gemm is None:
-    raise ValueError("NVFP4 FlexGEMM requires the verified Spark nightly on SM121")
+    raise ValueError("NVFP4 FlexGEMM requires the verified FlexGEMM nightly on SM100+")
   return gemm
 
 

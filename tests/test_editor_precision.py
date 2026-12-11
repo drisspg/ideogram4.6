@@ -351,14 +351,12 @@ def test_invalid_options_rejected_before_loading(service, args, error):
   assert not service.loaded
 
 
-@pytest.mark.parametrize("missing", ["SM121", "Triton"])
+@pytest.mark.parametrize("missing", ["9.0", "Triton"])
 def test_fp8_fusion_rejects_unsupported_runtime_before_evicting(
   service, monkeypatch, missing
 ):
-  if missing == "SM121":
-    monkeypatch.setattr(
-      torch.cuda, "get_device_capability", lambda device=None: (12, 0)
-    )
+  if missing == "9.0":
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device=None: (8, 9))
   else:
     monkeypatch.setattr(torch.utils._triton, "has_triton_package", lambda: False)
   with service.start("--precision", "bf16", "--fp8-fusion", "text") as client:
@@ -500,8 +498,8 @@ def test_bad_default_can_start_and_serve_another_profile(service, cache, missing
   ("default", "requested", "capability", "minimum"),
   [
     ("bf16", "fp8", (8, 0), "9.0"),
-    ("fp8", "nvfp4", (12, 0), "SM121"),
-    ("bf16", "mxfp8", (13, 0), "SM121"),
+    ("fp8", "nvfp4", (9, 0), "SM100+"),
+    ("bf16", "mxfp8", (9, 0), "SM100+"),
   ],
 )
 def test_unsupported_gpu_does_not_evict_running_model(

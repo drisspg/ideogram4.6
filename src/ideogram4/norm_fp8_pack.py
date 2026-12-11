@@ -1,4 +1,4 @@
-"""Experimental pre-projection packing for SM121 denoiser blocks.
+"""Experimental pre-projection packing for SM90+ denoiser blocks.
 
 Keep eager weighted RMSNorm, then fuse BF16 scale modulation with FP8 row
 packing. The eager call preserves PyTorch's CUDA reduction tree, which can
@@ -7,6 +7,8 @@ change across builds (e.g. ATen vs. vendored QuACK).
 
 import torch
 import torch.nn.functional as F
+
+from ideogram4.cuda_support import FP8_CAPABILITY
 
 try:
   import triton
@@ -64,7 +66,7 @@ def maybe_pack_norm_fp8(
 ) -> tuple[torch.Tensor, torch.Tensor] | None:
   """Pack ``F.rms_norm(x, weight.shape, weight, eps) * modulation`` for rowwise FP8.
 
-  On SM121, accept contiguous BF16 [M,K] or [B,S,K] with K=4608. The
+  On SM90+, accept contiguous BF16 [M,K] or [B,S,K] with K=4608. The
   already-rounded BF16 modulation factor must match x or be [B,1,K],
   with contiguous features. Rows flatten in batch/token order and pad
   to 16. Return None outside this inference-only contract, including on
@@ -104,9 +106,9 @@ def maybe_pack_norm_fp8(
     x.ndim != 3 or modulation.shape != (x.size(0), 1, _FEATURES)
   ):
     return None
-  if modulation.stride(-1) != 1 or torch.cuda.get_device_capability(x.device) != (
-    12,
-    1,
+  if (
+    modulation.stride(-1) != 1
+    or torch.cuda.get_device_capability(x.device) < FP8_CAPABILITY
   ):
     return None
 

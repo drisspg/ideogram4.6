@@ -36,9 +36,9 @@ def spark() -> torch.device:
   if (
     torch.version.cuda is None
     or not torch.cuda.is_available()
-    or torch.cuda.get_device_capability() != (12, 1)
+    or torch.cuda.get_device_capability() < (10, 0)
   ):
-    pytest.skip("MXFP8 up GEMM requires NVIDIA SM121")
+    pytest.skip("MXFP8 up GEMM requires NVIDIA SM100+")
   return torch.device("cuda")
 
 

@@ -16,13 +16,13 @@ from ideogram4.autoencoder import (
 from ideogram4.quantized_loading import Fp8Linear, enable_compiled_fp8_dequant
 
 
-sm121_fusion_test = pytest.mark.skipif(
+gpu_fusion_test = pytest.mark.skipif(
   os.environ.get("IDEOGRAM_TEST_TEXT_VAE_FUSION_GPU") != "1",
-  reason="explicit SM121 fusion correctness test only",
+  reason="explicit SM90+ fusion correctness test only",
 )
 
 
-@pytest.fixture(params=["cpu", pytest.param("cuda", marks=sm121_fusion_test)])
+@pytest.fixture(params=["cpu", pytest.param("cuda", marks=gpu_fusion_test)])
 def compile_device(request, monkeypatch):
   compile_fn = torch.compile
   calls = []
@@ -191,8 +191,9 @@ def test_vae_encoder_and_decoder_preserve_sigmoid_rounding_and_are_local(
   ("version", "capability", "enabled"),
   [
     pytest.param("2.12.0+cu130", (12, 1), 9, id="stable-sm121"),
+    pytest.param("2.12.0+cu130", (9, 0), 9, id="stable-sm90"),
     pytest.param("2.11.0+cu130", (12, 1), 0, id="unsupported-torch"),
-    pytest.param("2.12.0+cu130", (12, 0), 0, id="unsupported-device"),
+    pytest.param("2.12.0+cu130", (8, 9), 0, id="unsupported-device"),
   ],
 )
 def test_vae_swish_without_strict_inductor_respects_runtime_support(
@@ -214,7 +215,7 @@ def test_vae_swish_without_strict_inductor_respects_runtime_support(
   assert enable_compiled_vae_swish(model) == enabled
 
 
-@sm121_fusion_test
+@gpu_fusion_test
 @pytest.mark.parametrize("offset", [0, 1], ids=["aligned", "misaligned-with-tail"])
 @torch.no_grad()
 def test_stable_vae_swish_matches_every_bf16_bit_pattern(offset, monkeypatch):

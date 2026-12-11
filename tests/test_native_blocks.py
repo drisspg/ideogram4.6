@@ -49,8 +49,8 @@ def test_rejects_non_bf16_source_without_replacing_other_projections():
 def test_request_preflight_rejects_other_cuda_devices(monkeypatch):
   monkeypatch.setattr(torch.version, "cuda", "13.0")
   monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-  monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (12, 0))
-  with pytest.raises(ValueError, match="mxfp8 requires NVIDIA CUDA SM121"):
+  monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (9, 0))
+  with pytest.raises(ValueError, match="mxfp8 requires NVIDIA CUDA SM100"):
     require_native_support("mxfp8")
 
 
@@ -120,9 +120,9 @@ def test_nvfp4_preserves_tiny_representable_output(exponent):
   if (
     not torch.version.cuda
     or not torch.cuda.is_available()
-    or torch.cuda.get_device_capability() != (12, 1)
+    or torch.cuda.get_device_capability() < (10, 0)
   ):
-    pytest.skip("native block projections require NVIDIA SM121")
+    pytest.skip("native block projections require NVIDIA SM100+")
   pytest.importorskip("triton")
   layer = torch.nn.Linear(32, 16, bias=False, device="cuda", dtype=torch.bfloat16)
   layer.weight.fill_(2.0**exponent)
@@ -158,9 +158,9 @@ def test_all_block_projections_pack_weights_and_use_native_gemm(mode):
   if (
     not torch.version.cuda
     or not torch.cuda.is_available()
-    or torch.cuda.get_device_capability() != (12, 1)
+    or torch.cuda.get_device_capability() < (10, 0)
   ):
-    pytest.skip("native block projections require NVIDIA SM121")
+    pytest.skip("native block projections require NVIDIA SM100+")
   pytest.importorskip("triton")
   model = small_denoiser(34).cuda()
   paths = [f"layers.{i}.{name}" for i in range(34) for name in PROJECTIONS]

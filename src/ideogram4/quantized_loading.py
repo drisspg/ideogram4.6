@@ -9,6 +9,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils._triton import has_triton_package
 
+from ideogram4.cuda_support import FP8_CAPABILITY, has_capability
+
 
 _BNB_SIBLING_SUFFIXES = (
   ".absmax",
@@ -223,16 +225,11 @@ class Fp8Linear(nn.Module):
 
 
 def _supports_compiled_dequant(device: torch.device) -> bool:
-  return (
-    device.type == "cuda"
-    and torch.version.cuda is not None
-    and has_triton_package()
-    and torch.cuda.get_device_capability(device) == (12, 1)
-  )
+  return has_triton_package() and has_capability(device, FP8_CAPABILITY)
 
 
 def enable_compiled_fp8_dequant(model: nn.Module) -> int:
-  """Opt loaded FP8 layers into compiled BF16 dequantization on SM121.
+  """Opt loaded FP8 layers into compiled BF16 dequantization on SM90+.
 
   Returns the number of enabled layers. The linear itself and other contexts
   (e.g. FP32 input or grad mode) still use eager operations.

@@ -53,9 +53,9 @@ def test_packed_rows_match_checkpoint_arithmetic(
   if device == "cuda" and (
     torch.version.cuda is None
     or not torch.cuda.is_available()
-    or torch.cuda.get_device_capability() != (12, 1)
+    or torch.cuda.get_device_capability() < (9, 0)
   ):
-    pytest.skip("fused activation packing needs NVIDIA SM121")
+    pytest.skip("fused activation packing needs NVIDIA SM90+")
   x = torch.randn(
     (19, k * (2 if strided else 1)), generator=torch.Generator().manual_seed(46)
   ).to(device, torch.bfloat16)
