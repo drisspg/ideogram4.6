@@ -121,6 +121,8 @@ Open <http://127.0.0.1:7860> on the Spark. From a laptop, first run `ssh -N -L 7
 
 **No flags needed:** the server starts in FP8 with unmasked single-image attention and denoiser optimization enabled. On a compatible stable Spark build it also enables the FP8 fusion preset. Compilation can make the first edit slower; unmasked attention can change pixels slightly compared with the explicit mask.
 
+**Want FP8 FlexGEMM?** The one-line launcher pins stable PyTorch 2.12.0 and does not use FlexGEMM. Install the [verified cu132 nightly](docs/spark-nightly.md#public-source-install), then run `IDEOGRAM_FP8_BACKEND=flex .venv-spark-nightly/bin/python -m ideogram4.editor`. On GB10 this uses compiled FlexGEMM for eligible large FP8 projections; short sequences still use `torch._scaled_mm`. The stable-only fusion preset does not automatically carry over.
+
 | To change… | Pass at startup |
 | --- | --- |
 | Precision | `--precision bf16`, `--precision nvfp4` or `--precision mxfp8` instead of FP8. All three need the cached BF16 checkpoint. |

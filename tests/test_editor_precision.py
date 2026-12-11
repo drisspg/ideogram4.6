@@ -1,7 +1,6 @@
 import hashlib
 import io
 import json
-import sys
 import threading
 import weakref
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +18,7 @@ pytest.importorskip("uvicorn")
 pytest.importorskip("python_multipart")
 from huggingface_hub import hf_hub_download
 from starlette.testclient import TestClient
+from typer.testing import CliRunner
 
 from ideogram4 import autoencoder, editor, low_precision, quantized_loading
 
@@ -151,9 +151,9 @@ def service(cache, monkeypatch):
 
   def start(*args):
     apps = []
-    monkeypatch.setattr(sys, "argv", ["editor", *map(str, args)])
     monkeypatch.setattr(editor.uvicorn, "run", lambda app, **kwargs: apps.append(app))
-    editor.main()
+    result = CliRunner().invoke(editor.main, list(map(str, args)))
+    assert result.exit_code == 0, result.exception or result.output
     return TestClient(
       apps[0], base_url="http://localhost", headers={"X-Editor-Request": "1"}
     )
@@ -264,11 +264,18 @@ def test_editor_defaults_and_opt_out_on_supported_spark(service, monkeypatch, op
   ]
 
 
-def test_unknown_fp8_fusion_rejected_before_loading(service, capsys):
-  with pytest.raises(SystemExit) as failure:
-    service.start("--fp8-fusion", "unknown-region")
-  assert failure.value.code == 2
-  assert "invalid choice: 'unknown-region'" in capsys.readouterr().err
+@pytest.mark.parametrize(
+  ("args", "error"),
+  [
+    (["--fp8-fusion", "unknown-region"], "unknown-region"),
+    (["--fp8-fusion", "vae", "--no-fp8-fusion"], "Cannot combine"),
+    (["--precision", "unknown"], "--precision"),
+  ],
+)
+def test_invalid_options_rejected_before_loading(service, args, error):
+  result = CliRunner().invoke(editor.main, args)
+  assert result.exit_code == 2
+  assert error in result.output
   assert not service.loaded
 
 

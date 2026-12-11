@@ -43,7 +43,6 @@ from torch.nn import functional as F
 from transformers import (  # type: ignore[attr-defined]
   AutoProcessor,
   GenerationConfig,
-  Qwen3VLForConditionalGeneration,
 )
 
 from ideogram4.caption_verifier import CaptionVerifier
@@ -144,6 +143,8 @@ def build_generative_model(text_encoder: Any, lm_head: nn.Linear) -> Any:
       f"lm_head weight has shape {tuple(lm_head.weight.shape)}, but the text "
       f"encoder needs (vocab_size, hidden_size) = {expected}"
     )
+  from transformers import Qwen3VLForConditionalGeneration  # type: ignore[attr-defined]
+
   with init_empty_weights():
     model = Qwen3VLForConditionalGeneration(text_encoder.config)
   model.model = text_encoder

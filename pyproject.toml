@@ -37,7 +37,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-editor = ["starlette>=1.10", "uvicorn>=0.34", "python-multipart>=0.0.20"]
+editor = ["typer>=0.16", "starlette>=1.10", "uvicorn>=0.34", "python-multipart>=0.0.20"]
 torchao = ["torchao>=0.17,<0.18"]
 quack = [
   "quack-kernels @ git+https://github.com/Dao-AILab/quack.git@8bfb6922996e72e2898f575b96d7fb19f46fb8d9",

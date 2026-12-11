@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import asyncio
 import base64
 import gc
@@ -16,9 +15,11 @@ import threading
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Annotated
 
 import anyio
 import torch
+import typer
 import uvicorn
 from huggingface_hub import hf_hub_download
 from huggingface_hub.errors import LocalEntryNotFoundError
@@ -545,60 +546,93 @@ def default_fp8_fusions() -> frozenset[str]:
   return frozenset()
 
 
-def main() -> None:
-  parser = argparse.ArgumentParser(description=__doc__)
-  parser.add_argument("--host", default="127.0.0.1")
-  parser.add_argument("--port", type=int, default=7860)
-  parser.add_argument(
-    "--precision",
-    choices=PRECISION_LABELS,
-    default=EditorModels.default,
-    help="Default edit profile (default: %(default)s).",
-  )
-  parser.add_argument(
-    "--weights",
-    help="Local copy or official repo ID for the default profile's checkpoint. Other profiles use the offline Hugging Face cache.",
-  )
-  parser.add_argument(
-    "--unmasked-single-sample",
-    action=argparse.BooleanOptionalAction,
-    default=True,
-    help="Use unmasked SDPA for a single unpadded edit (default: on).",
-  )
-  parser.add_argument(
-    "--optimize-denoiser",
-    action=argparse.BooleanOptionalAction,
-    default=True,
-    help="Reuse conditioning and compile denoiser pointwise operations (default: on).",
-  )
-  fusions = parser.add_mutually_exclusive_group()
-  fusions.add_argument(
-    "--fp8-fusion",
-    choices=REGIONS,
-    action="append",
-    help="Replace the automatic Spark preset. Repeat to select multiple regions for FP8 edits.",
-  )
-  fusions.add_argument(
-    "--no-fp8-fusion",
-    dest="fp8_fusion",
-    action="store_const",
-    const=(),
-    help="Disable all Spark FP8 fusions.",
-  )
-  args = parser.parse_args()
-  try:
-    address = resolve_bind_address(args.host)
-  except ValueError as exc:
-    parser.error(str(exc))
-  models = EditorModels(
-    default=args.precision,
-    weights=args.weights,
-    fp8_fusions=(
-      default_fp8_fusions() if args.fp8_fusion is None else frozenset(args.fp8_fusion)
+main = typer.Typer(
+  add_completion=False,
+  pretty_exceptions_enable=False,
+  context_settings={"help_option_names": ["-h", "--help"]},
+)
+
+
+@main.command()
+def serve(
+  host: Annotated[
+    str, typer.Option(help="Address to listen on.", rich_help_panel="Server")
+  ] = "127.0.0.1",
+  port: Annotated[
+    int, typer.Option(help="HTTP port.", rich_help_panel="Server")
+  ] = 7860,
+  precision: Annotated[
+    str,
+    typer.Option(
+      help="Startup profile: " + ", ".join(PRECISION_LABELS) + ".",
+      rich_help_panel="Model",
     ),
+  ] = EditorModels.default,
+  weights: Annotated[
+    str | None,
+    typer.Option(
+      help="Local checkpoint or cached official repo ID for the startup profile.",
+      rich_help_panel="Model",
+    ),
+  ] = None,
+  unmasked_single_sample: Annotated[
+    bool,
+    typer.Option(
+      help="Use unmasked attention for a single edit.", rich_help_panel="Performance"
+    ),
+  ] = True,
+  optimize_denoiser: Annotated[
+    bool,
+    typer.Option(
+      help="Reuse conditioning and compile denoiser operations.",
+      rich_help_panel="Performance",
+    ),
+  ] = True,
+  fp8_fusion: Annotated[
+    list[str] | None,
+    typer.Option(
+      metavar="REGION",
+      help="Replace the automatic preset. Repeat to combine: "
+      + ", ".join(REGIONS)
+      + ".",
+      rich_help_panel="Performance",
+    ),
+  ] = None,
+  no_fp8_fusion: Annotated[
+    bool,
+    typer.Option(
+      "--no-fp8-fusion",
+      help="Disable all Spark FP8 fusions.",
+      rich_help_panel="Performance",
+    ),
+  ] = False,
+) -> None:
+  """Start the local image editor. One pipeline serves edits; nothing is archived."""
+  if precision not in PRECISION_LABELS:
+    raise typer.BadParameter(
+      "Choose from " + ", ".join(PRECISION_LABELS), param_hint="--precision"
+    )
+  if no_fp8_fusion and fp8_fusion:
+    raise typer.BadParameter("Cannot combine --no-fp8-fusion with --fp8-fusion.")
+  for region in fp8_fusion or ():
+    if region not in REGIONS:
+      raise typer.BadParameter(
+        f"Unknown region {region!r}. Choose from " + ", ".join(REGIONS),
+        param_hint="--fp8-fusion",
+      )
+  try:
+    address = resolve_bind_address(host)
+  except ValueError as exc:
+    raise typer.BadParameter(str(exc), param_hint="--host") from exc
+  models = EditorModels(
+    default=precision,
+    weights=weights,
+    fp8_fusions=frozenset(fp8_fusion or ())
+    if no_fp8_fusion or fp8_fusion
+    else default_fp8_fusions(),
     config=Ideogram4_6PipelineConfig(
-      unmasked_single_sample=args.unmasked_single_sample,
-      optimize_denoiser=args.optimize_denoiser,
+      unmasked_single_sample=unmasked_single_sample,
+      optimize_denoiser=optimize_denoiser,
     ),
   )
   try:
@@ -606,9 +640,9 @@ def main() -> None:
   except (ValueError, torch.OutOfMemoryError) as exc:
     logging.warning("Default precision unavailable: %s", str(exc))
   uvicorn.run(
-    create_app(models, args.host),
+    create_app(models, host),
     host=address,
-    port=args.port,
+    port=port,
     proxy_headers=False,
     access_log=False,
   )
