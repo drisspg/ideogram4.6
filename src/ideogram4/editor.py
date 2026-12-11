@@ -17,6 +17,7 @@ from collections.abc import AsyncIterator
 from contextlib import redirect_stdout
 from dataclasses import dataclass, field, replace
 from importlib import import_module
+from logging.config import dictConfig
 from pathlib import Path
 from time import perf_counter
 from typing import Annotated
@@ -37,6 +38,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import Message, Receive, Scope, Send
+from uvicorn.config import LOGGING_CONFIG
 
 from ideogram4.checkpoint_fp8 import (
   FLEX_TORCH_REVISION,
@@ -692,8 +694,6 @@ def serve(
   except ValueError as exc:
     raise typer.BadParameter(str(exc), param_hint="--host") from exc
   started = ctx.obj if ctx.obj is not None else perf_counter()
-  logging.basicConfig(format="%(levelname)s %(name)s: %(message)s")
-  logging.getLogger("ideogram4").setLevel(logging.INFO)
   logger.info(
     "Starting editor: torch %s, CUDA %s, precision=%s",
     torch.__version__,
@@ -727,8 +727,18 @@ def serve(
     port=port,
     proxy_headers=False,
     access_log=False,
+    log_config=None,
   )
 
 
+def run(started: float | None = None) -> None:
+  # Use the same stderr handler before model load and after HTTP bind.
+  loggers = LOGGING_CONFIG["loggers"]
+  dictConfig(
+    {**LOGGING_CONFIG, "loggers": {**loggers, "ideogram4": loggers["uvicorn"]}}
+  )
+  main(obj=started)
+
+
 if __name__ == "__main__":
-  main()
+  run()

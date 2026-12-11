@@ -35,6 +35,6 @@ if __name__ == "__main__":
     )
   # Keep the pinned Triton 3.9 arithmetic when its implicit default changes.
   os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
-  from ideogram4.editor import main
+  from ideogram4.editor import run
 
-  main(obj=started)
+  run(started)

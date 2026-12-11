@@ -209,6 +209,7 @@ def last_event(response):
 
 
 def test_startup_distinguishes_model_ready_from_http_initialization(service, caplog):
+  caplog.set_level("INFO", logger="ideogram4.editor")
   with service.start() as client:
     assert client.get("/api/health").json()["ready"]
   assert "Model ready: fp8 in " in caplog.text
