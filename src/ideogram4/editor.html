@@ -22,6 +22,7 @@ summary { font-size:13px; color:var(--muted); font-weight:650 } details { margin
 @media(max-width:820px) { .layout { grid-template-columns:minmax(225px,.85fr) minmax(0,1.4fr) } .frames { gap:6px } .stage { height:230px } }
 @media(max-width:640px) { .layout { grid-template-columns:1fr } .workspace { grid-row:1 } .stage { height:clamp(135px,34vw,200px) } .intro { margin-bottom:16px } }
 #inspect { width:96vw; max-width:1800px; max-height:96dvh; margin:auto; padding:clamp(10px,2vw,24px); border:1px solid var(--line); border-radius:12px; color:var(--ink) } #inspect::backdrop { background:#181b19d9 } .tools { display:flex; flex-wrap:wrap; align-items:center; gap:8px } #inspect .head { flex-wrap:wrap; margin-bottom:10px } #inspect .frames { gap:6px } .viewport { aspect-ratio:auto; height:clamp(110px,65dvh,1100px); position:relative; overflow:hidden; background:#ddd; touch-action:none; cursor:grab; border-radius:5px } .viewport:active { cursor:grabbing } .viewport img { position:absolute; left:50%; top:50%; max-width:none; pointer-events:none; user-select:none; background:white } #scale { font-variant-numeric:tabular-nums; min-width:4ch }
+#pasteTarget { max-width:min(28rem,94vw); border:1px solid var(--line); border-radius:12px; color:var(--ink) } #pasteTarget::backdrop { background:#181b1999 } #pasteTarget .tools { margin-top:14px }
 </style>
 </head>
 <body>
@@ -35,7 +36,7 @@ summary { font-size:13px; color:var(--muted); font-weight:650 } details { margin
 <div class="input-tools" id="primaryTools" hidden><span class="meta" id="baseLabel"></span><button class="button" id="clearSource" type="button">Clear Image 1</button></div>
 <span id="image2Label" class="field-title">Image 2 · Optional reference</span><input id="referenceFile" type="file" accept="image/png,image/jpeg" hidden><button id="pickReference" class="picker" type="button" aria-labelledby="image2Label pickReference" aria-describedby="imageHint referenceHint">＋ Choose or drop a reference</button><p class="hint" id="referenceHint">Image 1 sets the output size. Refer to the inputs as “Image 1” and “Image 2” in your instruction.</p>
 <div class="input-tools" id="referenceTools" hidden><img id="referencePreview" alt=""><span class="meta" id="referenceMeta"></span><button class="button" id="clearReference" type="button">Clear Image 2</button></div>
-<p class="hint" id="imageHint">Still PNG or JPEG · Oversized images are resized in your browser before upload. Your original is unchanged. Transparent pixels are composited on white.</p>
+<p class="hint" id="imageHint">Paste a copied image with ⌘V or Ctrl+V, then choose Image 1 or Image 2. Still PNG or JPEG · Oversized images are resized in your browser before upload. Your original is unchanged. Transparent pixels are composited on white.</p>
 <label for="prompt">Edit instruction</label><textarea id="prompt" placeholder="Turn the afternoon light into a warm sunset…" aria-describedby="promptHint" required></textarea><p class="hint" id="promptHint">Up to 4,096 characters.</p>
 <details id="promptGuide"><summary>Prompt guide · how to refer to your images</summary>
 <p><strong>Image 1 is the photo you’re editing.</strong> Image 2 is an optional reference. Name what to take from Image 2, where it belongs in Image 1, and what to leave alone. Use left and right as you see them on screen.</p>
@@ -65,6 +66,10 @@ summary { font-size:13px; color:var(--muted); font-weight:650 } details { margin
 <ol class="versions" id="versions"></ol>
 </section>
 </section></div></main>
+<dialog id="pasteTarget" aria-labelledby="pasteTitle" aria-describedby="pasteHint">
+<h2 id="pasteTitle">Where should the pasted image go?</h2><p id="pasteHint" class="hint"></p>
+<form method="dialog" class="tools" style="padding:0"><button id="pasteSource" class="button" value="source">Use as Image 1</button><button id="pasteReference" class="button" value="reference">Use as Image 2</button><button id="cancelPaste" class="button" value="cancel">Cancel</button></form>
+</dialog>
 <dialog id="inspect" aria-labelledby="compareTitle">
 <div class="head"><h2 id="compareTitle">Compare full-resolution images</h2><div class="tools"><button class="button" id="fit">Fit</button><button class="button" id="actual">1:1 pixels</button><button class="button" id="smaller" aria-label="Zoom out">−</button><output id="scale" aria-label="Zoom level"></output><button class="button" id="larger" aria-label="Zoom in">+</button><button class="button" id="dismiss">Close</button></div></div>
 <div class="frames"><figure><figcaption id="beforeLabel">Source</figcaption><div class="viewport"><img id="before" alt="Source at comparison zoom"></div></figure><figure><figcaption id="afterLabel">Edited</figcaption><div class="viewport"><img id="after" alt="Completed edit at comparison zoom"></div></figure></div>
@@ -357,6 +362,27 @@ async function selectUpload(file, isReference) {
     message(`${label}: ${e.name === 'EncodingError' ? 'This image could not be decoded.' : e.message}`, true);
   } finally { preparing = false; sync(); }
 }
+const pasteTarget = $('pasteTarget');
+document.addEventListener('paste', e => {
+  if (isBusy() || viewer.open || pasteTarget.open || !e.clipboardData) return;
+  const data = e.clipboardData;
+  const files = (data.files.length ? [...data.files] : Array.from(data.items || [], item => item.getAsFile()))
+    .filter(file => file?.type.startsWith('image/'));
+  if (!files.length) return; // Leave ordinary text paste to the browser.
+  e.preventDefault();
+  if (files.length !== 1) { message('Paste one image at a time.', true); return; }
+  const [file] = files;
+  $('pasteSource').textContent = base ? 'Replace Image 1' : 'Use as Image 1';
+  $('pasteReference').textContent = reference ? 'Replace Image 2' : 'Use as Image 2';
+  $('pasteHint').textContent = base ? 'Replacing Image 1 clears its edit history. Choosing Image 2 keeps it.' : 'Image 1 is the photo to edit. Image 2 is the optional reference.';
+  pasteTarget.returnValue = '';
+  pasteTarget.addEventListener('close', () => {
+    const slot = pasteTarget.returnValue;
+    if (slot === 'source' || slot === 'reference') selectUpload(file, slot === 'reference');
+  }, {once:true});
+  pasteTarget.showModal();
+  $(!base ? 'pasteSource' : !reference ? 'pasteReference' : 'cancelPaste').focus();
+});
 for (const type of ['dragover','drop']) document.addEventListener(type, e => e.preventDefault());
 for (const [input, picker, isReference] of [['file','pick',false], ['referenceFile','pickReference',true]]) {
   const field = $(input), button = $(picker);

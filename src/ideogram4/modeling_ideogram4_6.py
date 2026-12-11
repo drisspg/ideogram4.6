@@ -188,6 +188,7 @@ class Ideogram4_6Attention(nn.Module):
     self.head_dim = hidden_size // num_heads
     self.apply_rotary: _Rotary = _apply_rotary_pos_emb
     self.packed_qk_rotary: _Rotary | None = None
+    self._warpdrive_rotary: _Rotary | None = None
 
     self.qkv = nn.Linear(hidden_size, hidden_size * 3, bias=False)
     self.norm_q = Ideogram4_6RMSNorm(self.head_dim, eps=eps)
@@ -221,6 +222,16 @@ class Ideogram4_6Attention(nn.Module):
   ) -> tuple[torch.Tensor, torch.Tensor]:
     rotary = self.apply_rotary
     if self.packed_qk_rotary is not None and _supports_denoiser_fusion(qkv):
+      # An explicit rotary override still takes precedence over the fused kernel.
+      if (
+        self.packed_qk_rotary is self._warpdrive_rotary
+        and not torch.compiler.is_compiling()
+      ):
+        from ideogram4.warpdrive_qk import maybe_warpdrive_qk
+
+        fused = maybe_warpdrive_qk(self, qkv, cos, sin)
+        if fused is not None:
+          return fused
       # Native RMSNorm otherwise copies these two strided inputs separately.
       q, k = qkv[:, :, :2].movedim(2, 0).contiguous().unbind(0)
       rotary = self.packed_qk_rotary
@@ -229,6 +240,10 @@ class Ideogram4_6Attention(nn.Module):
     q = self.norm_q(q).transpose(1, 2)
     k = self.norm_k(k).transpose(1, 2)
     return rotary(q, k, cos, sin)
+
+
+_NATIVE_ATTENTION_FORWARD = Ideogram4_6Attention.forward
+_NATIVE_RMS_NORM_FORWARD = Ideogram4_6RMSNorm.forward
 
 
 def _silu_mul(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
@@ -475,13 +490,17 @@ class Ideogram4_6Transformer(nn.Module):
       layer.feed_forward.silu_mul = silu_mul
 
   def enable_denoiser_fusion(
-    self, *, gated_residual: bool | Literal["aten"] = False, qk_rotary: bool = False
+    self,
+    *,
+    gated_residual: bool | Literal["aten"] = False,
+    qk_rotary: bool | Literal["warpdrive"] = False,
   ) -> None:
     """Opt in to experimental NVIDIA CUDA fusion for this transformer only.
 
-    Compile residual gate multiply/add or pack Q/K before native normalization
-    and compiled rotary. With `gated_residual="aten"`, try also fusing RMSNorm
-    into the residual, falling back to native RMSNorm and the compiled gate/add.
+    With `gated_residual="aten"`, try fusing RMSNorm into the residual, falling
+    back to native RMSNorm and compiled gate/add. With `qk_rotary="warpdrive"`,
+    try fusing Q/K split, normalization and RoPE, falling back to the packed
+    native normalization and compiled rotary used by `qk_rotary=True`.
     Neither option changes SwiGLU or projection paths.
     """
     if not (gated_residual or qk_rotary):
@@ -501,6 +520,7 @@ class Ideogram4_6Transformer(nn.Module):
         layer.aten_gated_residual = aten_residual
       if rotary is not None:
         layer.attention.packed_qk_rotary = rotary
+        layer.attention._warpdrive_rotary = rotary if qk_rotary == "warpdrive" else None
 
   def prepare_conditioning(
     self,

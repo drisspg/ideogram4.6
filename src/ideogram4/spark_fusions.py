@@ -15,8 +15,18 @@ from ideogram4.modeling_ideogram4_6 import Ideogram4_6TransformerBlock
 if TYPE_CHECKING:
   from ideogram4.pipeline_ideogram4_6 import Ideogram4_6Pipeline
 
-REGIONS = ("residual", "qk", "text", "vae", "swiglu-pack", "norm-pack", "residual-aten")
+REGIONS = (
+  "residual",
+  "qk",
+  "text",
+  "vae",
+  "swiglu-pack",
+  "norm-pack",
+  "residual-aten",
+  "qk-warpdrive",
+)
 _RESIDUAL_REGIONS = frozenset({"residual", "residual-aten"})
+_QK_REGIONS = frozenset({"qk", "qk-warpdrive"})
 
 
 def require_spark_fusions(regions: Set[str], device: torch.device) -> None:
@@ -27,6 +37,8 @@ def require_spark_fusions(regions: Set[str], device: torch.device) -> None:
     raise ValueError(f"Unknown FP8 fusion regions: {', '.join(sorted(unknown))}")
   if _RESIDUAL_REGIONS <= regions:
     raise ValueError("Choose either residual or residual-aten, not both.")
+  if _QK_REGIONS <= regions:
+    raise ValueError("Choose either qk or qk-warpdrive, not both.")
   if (
     device.type != "cuda"
     or torch.version.cuda is None
@@ -34,6 +46,10 @@ def require_spark_fusions(regions: Set[str], device: torch.device) -> None:
     or not _triton.has_triton_package()
   ):
     raise ValueError("Spark FP8 fusions require NVIDIA CUDA SM121 with Triton.")
+  if "qk-warpdrive" in regions:
+    from ideogram4.warpdrive_qk import require_warpdrive_qk
+
+    require_warpdrive_qk()
   if "vae" in regions and autoencoder.compiled_vae_swish_backend() is None:
     raise ValueError(
       "Spark FP8 VAE fusion requires Inductor with strict_pointwise or PyTorch 2.12.0+cu130."
@@ -62,11 +78,11 @@ def activate_spark_fusions(
   require_spark_fusions(regions, pipe.device)
   model = pipe.conditional_transformer
   counts: dict[str, int] = {}
-  denoiser_regions = regions & (_RESIDUAL_REGIONS | {"qk"})
+  denoiser_regions = regions & (_RESIDUAL_REGIONS | _QK_REGIONS)
   if denoiser_regions:
     model.enable_denoiser_fusion(
       gated_residual="aten" if "residual-aten" in regions else "residual" in regions,
-      qk_rotary="qk" in regions,
+      qk_rotary="warpdrive" if "qk-warpdrive" in regions else "qk" in regions,
     )
     counts.update({r: len(model.layers) for r in denoiser_regions})
   if "text" in regions:
