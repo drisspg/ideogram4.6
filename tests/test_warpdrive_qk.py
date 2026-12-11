@@ -328,18 +328,17 @@ def flex_nightly_on_cpu(spark_on_cpu, monkeypatch):
   return spark_on_cpu.compile
 
 
-def test_sm100_preset_uses_packed_qk_and_rejects_warpdrive(
-  flex_nightly_on_cpu, monkeypatch
-):
+def test_sm100_nightly_preset_selects_warpdrive(flex_nightly_on_cpu, monkeypatch):
+  pytest.importorskip("starlette")
+  pytest.importorskip("uvicorn")
+  pytest.importorskip("typer")
   from ideogram4 import editor
 
   monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _=None: (10, 0))
   monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
   monkeypatch.setattr("torch._inductor.list_options", lambda: ["strict_pointwise"])
   preset = editor.default_fp8_fusions()
-  assert "qk" in preset and "qk-warpdrive" not in preset
-  with pytest.raises(ValueError, match="only on SM121"):
-    require_spark_fusions({"qk-warpdrive"}, torch.device("cuda"))
+  assert "qk-warpdrive" in preset and "qk" not in preset
 
 
 @pytest.mark.parametrize("available", [True, False])
@@ -429,7 +428,7 @@ def test_attention_capture_keeps_packed_rotary_compilable(monkeypatch, run_atten
 
 @pytest.mark.skipif(
   os.getenv("IDEOGRAM_TEST_WARPDRIVE_QK_GPU") != "1",
-  reason="opt in on a reserved SM121 with stable CUDA PyTorch and pinned WarpDrive dependencies",
+  reason="opt in on a reserved SM90+ GPU with stable CUDA PyTorch and pinned WarpDrive dependencies",
 )
 @pytest.mark.parametrize("tokens", [1300, 1379, 6432])
 @torch.inference_mode()
@@ -482,7 +481,17 @@ def test_cuda_warpdrive_matches_packed_qk_bits_and_launches_one_kernel(
     assert actual.shape == expected.shape == (1, 18, tokens, 256), name
     assert actual.dtype == expected.dtype == torch.bfloat16, name
     assert actual.stride() == expected.stride() == (tokens * 4608, 256, 4608, 1), name
-    assert torch.equal(actual.view(torch.int16), expected.view(torch.int16)), name
+    if torch.cuda.get_device_capability(device) == (12, 1):
+      assert torch.equal(actual.view(torch.int16), expected.view(torch.int16)), name
+    else:
+      # On SM100 about 1 in 10^6 Q values round up to two BF16 steps apart.
+      torch.testing.assert_close(
+        actual,
+        expected,
+        rtol=1.6e-2,
+        atol=1e-4,
+        msg=lambda detail: f"{name}: {detail}",
+      )
   source_v = qkv.select(2, 2).transpose(1, 2)
   assert v.data_ptr() == expected_v.data_ptr() == source_v.data_ptr()
   assert v.stride() == expected_v.stride() == source_v.stride()
@@ -528,7 +537,7 @@ def test_compiler_fallback(spark_on_cpu, run_attention, monkeypatch, compiler_mo
 
 
 @pytest.mark.skipif(
-  os.getenv("IDEOGRAM_TEST_WARPDRIVE_QK_GPU") != "1", reason="Reserved SM121 only"
+  os.getenv("IDEOGRAM_TEST_WARPDRIVE_QK_GPU") != "1", reason="Reserved SM90+ GPU only"
 )
 @pytest.mark.parametrize("bypass", ["disable-at-activation", "runtime-force-eager"])
 @torch.inference_mode()

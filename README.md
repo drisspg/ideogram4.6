@@ -122,7 +122,7 @@ Open <http://127.0.0.1:7860> on the Spark. From a laptop, first run `ssh -N -L 7
 
 **No flags needed:** FP8 uses compiled FlexGEMM for eligible large projections on GB10. Short sequences still use `torch._scaled_mm`. The launcher pins the [verified cu132 nightly](docs/spark-nightly.md), not a moving nightly; no separate install or backend flag is needed. Set `IDEOGRAM_FP8_BACKEND=torch` to compare against native PyTorch.
 
-**Other GPUs:** FlexGEMM and the fusion preset are enabled on SM90+ GPUs. They are verified on GB10 and GB200 (SM100); Hopper (SM90) is supported by the pinned kernels but has not been run. `qk-warpdrive` stays on SM121; other GPUs use packed `qk`. NVFP4 and MXFP8 need SM100+. The launcher's pinned wheels are Linux AArch64, so it runs as-is on GB200 but not on x86 machines.
+**Other GPUs:** FlexGEMM and the fusion preset are enabled on SM90+ GPUs. They are verified on GB10 and GB200 (SM100); Hopper (SM90) is supported by the pinned kernels but has not been run. `qk-warpdrive` matches packed `qk` bit for bit on SM121; on GB200 about one Q value in a million rounds one or two BF16 steps differently. NVFP4 and MXFP8 need SM100+. The launcher's pinned wheels are Linux AArch64, so it runs as-is on GB200 but not on x86 machines.
 
 Unmasked single-image attention and denoiser optimization are on. Compilation can make the first edit slower; unmasked attention can change pixels slightly compared with the explicit mask.
 

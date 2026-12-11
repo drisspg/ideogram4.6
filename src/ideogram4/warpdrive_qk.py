@@ -19,7 +19,7 @@ from torch.nn.modules import module as nn_module
 from torch.utils._python_dispatch import is_in_torch_dispatch_mode
 
 from ideogram4.checkpoint_fp8 import FLEX_TORCH_REVISION
-from ideogram4.cuda_support import gpu_arch
+from ideogram4.cuda_support import FP8_CAPABILITY, gpu_arch
 from ideogram4.modeling_ideogram4_6 import (
   _NATIVE_ATTENTION_FORWARD,
   _NATIVE_RMS_NORM_FORWARD,
@@ -42,7 +42,6 @@ _PACKAGES = (
   ("apache-tvm-ffi", "0.1.16"),
 )
 _HEADS, _HEAD_DIM = 18, 256
-WARPDRIVE_CAPABILITY = (12, 1)
 _EPS = 1e-5
 _ALIGNMENT = 8  # one vector of four BF16 values
 _CompiledQK = Callable[[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor], None]
@@ -113,7 +112,7 @@ def _torch_build() -> tuple[str, str | None, str | None]:
 
 def _runtime_problem() -> str | None:
   if sys.platform != "linux":
-    return "requires Linux with NVIDIA CUDA SM121"
+    return "requires Linux with NVIDIA CUDA SM90+"
   if _torch_build() not in (_ATEN, _FLEX_NIGHTLY):
     torch_version, commit, cuda = _ATEN
     nightly, nightly_commit, nightly_cuda = _FLEX_NIGHTLY
@@ -127,9 +126,7 @@ def _runtime_problem() -> str | None:
 def require_warpdrive_qk(device: torch.device) -> None:
   """Validate the device and pinned runtime after the FP8 fusion device check."""
   if not _supports_device(device):
-    raise ValueError(
-      "qk-warpdrive is bit-matched to packed Q/K only on SM121; use qk on this GPU."
-    )
+    raise ValueError("qk-warpdrive requires NVIDIA CUDA SM90+.")
   if (problem := _runtime_problem()) is not None:
     raise ValueError(f"qk-warpdrive {problem}.")
 
@@ -205,9 +202,8 @@ def _packed_layout(
 
 @cache
 def _supports_device(device: torch.device) -> bool:
-  # The kernel compiles and runs on SM100 (GB200), but its Q differs from
-  # packed Q/K in the low bits there, so keep it to the validated SM121.
-  return torch.cuda.get_device_capability(device) == WARPDRIVE_CAPABILITY
+  # Bit-matched to packed Q/K on SM121; on SM100 Q differs in the low bits.
+  return torch.cuda.get_device_capability(device) >= FP8_CAPABILITY
 
 
 @cache
