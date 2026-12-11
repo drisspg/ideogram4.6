@@ -7,13 +7,12 @@ name = "ideogram-4-6"
 version = "0.1.0"
 description = "Inference code for the Ideogram 4.6 dev image generation model."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { file = "LICENSE.md" }
 authors = [{ name = "Ideogram" }]
 keywords = ["text-to-image", "diffusion", "flow-matching", "ideogram"]
 classifiers = [
   "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
