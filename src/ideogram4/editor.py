@@ -112,6 +112,10 @@ def photo_to_png(data: bytes) -> bytes:
       mode = "RGBA" if "A" in image.getbands() else "RGB"
       profile = image.info.get("icc_profile")
       if profile:
+        if image.mode in {"P", "PA"}:
+          image = image.convert(
+            mode
+          )  # The profile describes colors, not palette indices.
         try:
           image = ImageCms.profileToProfile(
             image, io.BytesIO(profile), ImageCms.createProfile("sRGB"), outputMode=mode

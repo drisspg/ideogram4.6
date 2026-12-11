@@ -71,7 +71,13 @@ def test_file_size_limit_excludes_multipart_overhead(monkeypatch):
 def test_convert_phone_photo_to_editable_png():
   heif = pytest.importorskip("pillow_heif")
   data = io.BytesIO()
-  heif.from_pillow(Image.new("RGB", (320, 256), "red")).save(data)
+  phone = Image.new("RGB", (320, 256), "red")
+  exif = Image.Exif()
+  exif[315] = "Private artist"
+  phone.info["exif"] = exif.tobytes()
+  heif.from_pillow(phone).save(data)
+  with heif.HeifImageFile(io.BytesIO(data.getvalue())) as original:
+    assert original.getexif()[315] == "Private artist"
   with TestClient(create_app(EditModel()), base_url="http://localhost") as client:
     assert client.post("/api/convert-heif", content=data.getvalue()).status_code == 403
     client.headers["X-Editor-Request"] = "1"
@@ -79,6 +85,7 @@ def test_convert_phone_photo_to_editable_png():
     assert response.status_code == 200, response.text[:128]
     with Image.open(io.BytesIO(response.content)) as im:
       assert im.format == "PNG" and im.size == (320, 256)
+      assert not im.getexif()
       assert im.convert("RGB").getpixel((10, 10))[0] > 245
     assert client.post("/api/convert-heif", content=b"not HEIF").status_code == 400
     clipboard = io.BytesIO()
@@ -89,7 +96,8 @@ def test_convert_phone_photo_to_editable_png():
       assert image.format == "PNG" and image.getpixel((10, 10))[:3] == (0, 128, 0)
 
 
-def test_photo_conversion_applies_profile_but_removes_private_metadata():
+@pytest.mark.parametrize("palette", [False, True], ids=["rgba", "palette"])
+def test_photo_conversion_applies_profile_but_removes_private_metadata(palette):
   # Swap the red and blue primaries in an sRGB matrix profile: source red is sRGB blue.
   profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
   profile = (
@@ -98,11 +106,14 @@ def test_photo_conversion_applies_profile_but_removes_private_metadata():
     .replace(b"xXYZ", b"bXYZ")
   )
   source = io.BytesIO()
-  Image.new("RGBA", (256, 256), (255, 0, 0, 127)).save(
-    source, "TIFF", icc_profile=profile, tiffinfo={315: "Private artist"}
-  )
+  if palette:
+    image = Image.new("P", (256, 256))
+    image.putpalette([255, 0, 0] + [0] * 765)
+  else:
+    image = Image.new("RGBA", (256, 256), (255, 0, 0, 127))
+  image.save(source, "TIFF", icc_profile=profile, tiffinfo={315: "Private artist"})
   with Image.open(io.BytesIO(editor.photo_to_png(source.getvalue()))) as png:
-    assert png.getpixel((0, 0)) == (0, 0, 255, 127)
+    assert png.getpixel((0, 0)) == ((0, 0, 255) if palette else (0, 0, 255, 127))
     assert not png.getexif() and "icc_profile" not in png.info
 
 
