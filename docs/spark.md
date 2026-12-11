@@ -22,13 +22,14 @@ run the Python command directly.
 
 The personal editor requires Python 3.11 or newer, keeps one pipeline resident,
 and processes one edit at a time.
-Upload a still PNG or JPEG as **Image 1**, describe the change, and click **Generate edit**.
+Upload a still PNG or JPEG as **Image 1**, describe the change, and click **Edit from Original**.
 Optionally add **Image 2** as a reference and refer to each image by number, e.g.
 “Give the jacket in image 1 the fabric from image 2.” Image 1 determines the output size.
 The output pane shows actual denoising previews every three steps. **Download PNG**
 saves the final image at the source dimensions, not the thumbnail resolution.
-After an edit finishes, click **Edit this result** to use it as Image 1 for the
-next instruction. Use **Versions** to revisit an earlier result or branch from it.
+Each finished result becomes Image 1 for the next instruction. In the **Edit tree**,
+select any earlier version to branch without overwriting its children. The **Next input**
+label and the generate button name the source for your next edit.
 This history stays in the current tab. Click **Compare** to see a version beside
 the source used for that step. **1:1 pixels** shows native resolution; drag either image to pan
 both together, or press **Fit** to see the whole image again.
