@@ -12,7 +12,7 @@ import pytest
 import torch
 from PIL import Image
 
-pytest.importorskip("httpx")
+httpx = pytest.importorskip("httpx")
 pytest.importorskip("starlette")
 pytest.importorskip("uvicorn")
 pytest.importorskip("python_multipart")
@@ -112,7 +112,8 @@ def downloads(monkeypatch):
 
   def no_network(repo_id, *, revision, allow_patterns):
     attempts.append((repo_id, revision, allow_patterns))
-    raise ConnectionError("synthetic offline Hub")
+    # The Hub client lets transport errors escape; they are not OSErrors.
+    raise httpx.ConnectError("synthetic offline Hub")
 
   monkeypatch.setattr(editor, "snapshot_download", no_network)
   return attempts
@@ -569,23 +570,52 @@ def test_startup_downloads_missing_default_checkpoint(service, cache, monkeypatc
   assert service.loaded == ["fp8"]
 
 
-def test_cached_or_opted_out_startup_skips_download(service, cache, downloads):
+def test_cached_opted_out_or_overridden_startup_skips_download(
+  service, cache, downloads, tmp_path
+):
   with service.start():
     pass
   (cache["fp8"] / "transformer/shard1.safetensors").unlink()
   with service.start("--no-download"):
     pass
+  repo = editor.CHECKPOINTS["fp8"].repo
+  with service.start("--weights", repo) as client:
+    assert (
+      "hf auth login" in client.get("/api/health").json()["precisions"]["fp8"]["reason"]
+    )
+  with service.start("--weights", tmp_path) as client:
+    reason = client.get("/api/health").json()["precisions"]["fp8"]["reason"]
+    assert "--weights" in reason and "hf auth login" not in reason
+  assert downloads == []
+
+
+def test_unsupported_startup_profile_does_not_download(
+  service, cache, downloads, monkeypatch
+):
+  (cache["bf16"] / "transformer/shard1.safetensors").unlink()
+
+  def unsupported(kind):
+    raise ValueError(f"{kind} requires NVIDIA CUDA SM100+")
+
+  monkeypatch.setattr(editor, "require_native_support", unsupported)
+  with service.start("--precision", "nvfp4") as client:
+    assert "SM100+" in client.get("/api/health").json()["precisions"]["nvfp4"]["reason"]
   assert downloads == []
 
 
 def test_failed_download_tells_the_editor_how_to_get_weights(service, cache, downloads):
-  for root in (cache["fp8"], cache["bf16"]):
-    (root / "transformer/shard1.safetensors").unlink()
-  with service.start() as client:
-    message = client.get("/api/health").json()["message"]
+  (cache["fp8"] / "transformer/shard1.safetensors").unlink()
   repo = editor.CHECKPOINTS["fp8"].repo
+  with service.start() as client:
+    health = client.get("/api/health").json()
+    # BF16 stays usable while the startup profile explains its missing weights.
+    assert health["ready"] and health["precisions"]["bf16"]["available"]
+    reason = health["precisions"]["fp8"]["reason"]
+    assert f"https://huggingface.co/{repo}" in reason and "hf auth login" in reason
+    (cache["bf16"] / "transformer/shard1.safetensors").unlink()
+    message = client.get("/api/health").json()["message"]
+    assert message.startswith("No precision available.") and "hf auth login" in message
   assert [attempt[0] for attempt in downloads] == [repo]
-  assert f"https://huggingface.co/{repo}" in message and "hf auth login" in message
 
 
 def test_no_local_checkpoints_report_waiting_until_weights_arrive(service, cache):

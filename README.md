@@ -102,14 +102,15 @@ less than US$1M in annual revenue. See [License](#license).
 
 ### Run the browser editor on DGX Spark
 
-**One-time setup:** Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git, then accept the [FP8 model license](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-fp8). On the Spark, clone the fork and download the checkpoint once:
+**One-time setup:** Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git, then accept the [FP8 model license](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-fp8). On the Spark, clone the fork and log in to Hugging Face:
 
 ```bash
 git clone https://github.com/drisspg/ideogram4.6.git
 cd ideogram4.6
 uvx --from huggingface-hub hf auth login
-uvx --from huggingface-hub hf download ideogram-ai/Ideogram-4.6-dev-fp8 --revision ba43c51b4e8d93cf5f191205be0aa7b4a4dd4e72
 ```
+
+The first start downloads the pinned checkpoint's serving files into the Hugging Face cache. If the download fails (license not accepted, not logged in, offline), the server log and the editor page show these steps. Pass `--no-download` to start from the cache only.
 
 **Start the server** from the checkout on DGX Spark (Linux AArch64, CUDA 13.2-compatible driver). uv installs the pinned PyTorch nightly and editor dependencies on first use, then reuses that environment:
 
@@ -121,7 +122,7 @@ Open <http://127.0.0.1:7860> on the Spark. From a laptop, first run `ssh -N -L 7
 
 **No flags needed:** FP8 uses compiled FlexGEMM for eligible large projections on GB10. Short sequences still use `torch._scaled_mm`. The launcher pins the [verified cu132 nightly](docs/spark-nightly.md), not a moving nightly; no separate install or backend flag is needed. Set `IDEOGRAM_FP8_BACKEND=torch` to compare against native PyTorch.
 
-**Other GPUs:** the same FlexGEMM path and fusion preset run on any SM90+ GPU (Hopper or Blackwell), except `qk-warpdrive`, which stays on SM121 and falls back to packed `qk` elsewhere. NVFP4 and MXFP8 need SM100+. The launcher's pinned wheels are Linux AArch64, so it runs as-is on GB200 but not on x86 machines.
+**Other GPUs:** FlexGEMM and the fusion preset are enabled on SM90+ GPUs. They are verified on GB10 and GB200 (SM100); Hopper (SM90) is supported by the pinned kernels but has not been run. `qk-warpdrive` stays on SM121; other GPUs use packed `qk`. NVFP4 and MXFP8 need SM100+. The launcher's pinned wheels are Linux AArch64, so it runs as-is on GB200 but not on x86 machines.
 
 Unmasked single-image attention and denoiser optimization are on. Compilation can make the first edit slower; unmasked attention can change pixels slightly compared with the explicit mask.
 

@@ -115,7 +115,10 @@ function updatePrecisions(data) {
     if (!option.disabled) available.push(option.value);
   }
   select.value = [previous, data.precision, data.default_precision].find(id => available.includes(id)) || available[0] || '';
-  $('precisionStatus').textContent = available.length ? '' : data.message || 'No precision is available. Check the server’s model weights and configuration.';
+  const startup = data.precisions[data.default_precision];
+  $('precisionStatus').textContent = !available.length
+    ? data.message || 'No precision is available. Check the server’s model weights and configuration.'
+    : startup?.reason ? `${startup.label} unavailable: ${startup.reason}` : '';
 }
 async function health(waiting=false) {
   clearTimeout(healthTimer); healthRequest?.abort();

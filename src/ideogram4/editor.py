@@ -281,10 +281,20 @@ class Checkpoint:
         if not filename.is_file():
           raise FileNotFoundError(f"missing {filename.relative_to(root)}")
     except (LocalEntryNotFoundError, OSError, KeyError, TypeError, ValueError) as exc:
+      if weights not in (None, self.repo):
+        raise ValueError(
+          f"Cannot use --weights {weights} ({exc}). Point it at a complete {self.repo} "
+          "checkpoint, or drop --weights to use the Hugging Face cache."
+        ) from exc
       raise ValueError(
         f"Cannot use {self.repo} locally ({exc}). {self.setup_steps}"
       ) from exc
     return root
+
+
+def checkpoint_for(kind: str) -> Checkpoint:
+  """NVFP4 and MXFP8 quantize the BF16 checkpoint at load."""
+  return CHECKPOINTS["bf16" if kind in NATIVE_PROFILES else kind]
 
 
 CHECKPOINTS = {
@@ -322,7 +332,8 @@ class EditorModels:
   resident: Ideogram4_6Pipeline | None = field(default=None, init=False)
   precision: str | None = field(default=None, init=False)
 
-  def resolve(self, kind: str) -> Path:
+  def check_device(self, kind: str) -> None:
+    """Raise ValueError if this GPU or runtime cannot serve the profile."""
     if kind == "bf16" and not torch.cuda.is_available():
       raise ValueError("BF16 needs an accessible CUDA device.")
     if kind == "fp8" and not (
@@ -341,21 +352,26 @@ class EditorModels:
         resolve_fp8_backend(device)
       except RuntimeError as exc:
         raise ValueError(str(exc)) from exc
-    override = self.weights if kind == self.default else None
     if kind in NATIVE_PROFILES:
       require_native_support(kind)
-      return CHECKPOINTS["bf16"].resolve(override)
-    return CHECKPOINTS[kind].resolve(override)
 
-  @property
-  def default_checkpoint(self) -> Checkpoint:
-    return CHECKPOINTS["bf16" if self.default in NATIVE_PROFILES else self.default]
+  def resolve(self, kind: str) -> Path:
+    self.check_device(kind)
+    override = self.weights if kind == self.default else None
+    return checkpoint_for(kind).resolve(override)
 
   def download_default(self) -> None:
-    """Download the startup checkpoint when no override is given and the cache is incomplete."""
-    checkpoint = self.default_checkpoint
-    if self.weights not in (None, checkpoint.repo):
+    """Fetch the startup checkpoint into the Hub cache if this GPU can serve it and it is missing.
+
+    An explicit --weights is used as given, never downloaded.
+    """
+    if self.weights is not None:
       return
+    try:
+      self.check_device(self.default)
+    except ValueError:
+      return  # select() reports the device problem without fetching weights.
+    checkpoint = checkpoint_for(self.default)
     try:
       checkpoint.resolve(None)
       return
@@ -366,8 +382,9 @@ class EditorModels:
     )
     try:
       checkpoint.download()
-    # Hub HTTP, gating, offline, and disk errors are all OSErrors.
-    except OSError as exc:
+    # Startup must still bind HTTP: gating, auth, disk, and transport errors
+    # (httpx errors are not OSErrors) all end in the same setup guidance.
+    except Exception as exc:  # noqa: BLE001
       logger.warning(
         "Could not download %s: %s. %s", checkpoint.repo, exc, checkpoint.setup_steps
       )
@@ -375,13 +392,14 @@ class EditorModels:
   def choices(self) -> dict[str, dict[str, str | bool]]:
     choices: dict[str, dict[str, str | bool]] = {}
     for kind, label in PRECISION_LABELS.items():
+      choice: dict[str, str | bool] = {"label": label, "available": True}
       try:
         self.resolve(kind)
-      except ValueError:
-        available = kind == self.precision
-      else:
-        available = True
-      choices[kind] = {"label": label, "available": available}
+      except ValueError as exc:
+        choice["available"] = kind == self.precision
+        if not choice["available"]:
+          choice["reason"] = str(exc)
+      choices[kind] = choice
     return choices
 
   def select(self, precision: str) -> Ideogram4_6Pipeline:
@@ -449,10 +467,10 @@ def create_app(
   async def health(request: Request) -> Response:
     profiles = {}
     available = True
-    setup = ""
+    reason = ""
     if isinstance(pipe, EditorModels):
-      setup = pipe.default_checkpoint.setup_steps
       choices = await anyio.to_thread.run_sync(pipe.choices)
+      reason = str(choices[pipe.default].get("reason", ""))
       available = any(option["available"] for option in choices.values())
       profiles = {
         "precisions": choices,
@@ -462,7 +480,7 @@ def create_app(
     occupied = busy.locked()
     message = "GPU busy" if occupied else "Spark ready"
     if not occupied and not available:
-      message = f"No precision available. {setup} Checking again shortly."
+      message = f"No precision available. {reason} Checking again shortly."
     return JSONResponse(
       {
         "ready": not occupied and available,

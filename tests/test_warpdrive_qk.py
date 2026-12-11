@@ -328,6 +328,20 @@ def flex_nightly_on_cpu(spark_on_cpu, monkeypatch):
   return spark_on_cpu.compile
 
 
+def test_sm100_preset_uses_packed_qk_and_rejects_warpdrive(
+  flex_nightly_on_cpu, monkeypatch
+):
+  from ideogram4 import editor
+
+  monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _=None: (10, 0))
+  monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+  monkeypatch.setattr("torch._inductor.list_options", lambda: ["strict_pointwise"])
+  preset = editor.default_fp8_fusions()
+  assert "qk" in preset and "qk-warpdrive" not in preset
+  with pytest.raises(ValueError, match="only on SM121"):
+    require_spark_fusions({"qk-warpdrive"}, torch.device("cuda"))
+
+
 @pytest.mark.parametrize("available", [True, False])
 @torch.inference_mode()
 def test_nightly_runs_only_selected_implementation(
